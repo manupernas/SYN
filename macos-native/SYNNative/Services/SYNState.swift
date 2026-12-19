@@ -3,17 +3,17 @@ import Combine
 
 @MainActor final class SYNState: ObservableObject {
     enum Section: String, CaseIterable, Identifiable {
-        case tv = "TV", favorites = "Favoritos", movies = "Cine", series = "Series", epg = "Guía", dvr = "DVR"
+        case home = "Inicio", tv = "TV", favorites = "Favoritos", movies = "Cine", series = "Series", epg = "Guía", dvr = "DVR"
         var id: String { rawValue }
         var symbol: String {
-            switch self { case .tv: "tv"; case .favorites: "heart.fill"; case .movies: "film"; case .series: "rectangle.stack"; case .epg: "calendar"; case .dvr: "record.circle" }
+            switch self { case .home: "house.fill"; case .tv: "tv"; case .favorites: "heart.fill"; case .movies: "film"; case .series: "rectangle.stack"; case .epg: "calendar"; case .dvr: "record.circle" }
         }
     }
-    @Published var section: Section = .tv {
+    @Published var section: Section = .home {
         didSet {
             // TV y Favoritos comparten el catálogo Xtream.
             // No borrar ni descargar canales al alternar.
-            let tvSections: Set<Section> = [.tv, .favorites]
+            let tvSections: Set<Section> = [.home, .tv, .favorites]
 
             if tvSections.contains(oldValue),
                tvSections.contains(section),
@@ -46,6 +46,19 @@ import Combine
     // SYN_FAVORITOS_114: orden propio y persistente; las claves incluyen el perfil.
     @Published private(set) var favoriteOrder114: [String] = UserDefaults.standard.stringArray(
         forKey: "syn.native.favorites.order.v114") ?? []
+    // SYN 119: historial de canales por fuente; nunca guarda URL ni credenciales.
+    @Published private(set) var recentChannels119: [String: [String]] =
+        UserDefaults.standard.dictionary(forKey: "syn.native.recentChannels119") as? [String: [String]] ?? [:]
+
+    func rememberChannel119(_ id: String, scope: String) {
+        guard !scope.isEmpty, !id.isEmpty else { return }
+        var ordered = recentChannels119[scope] ?? []
+        ordered.removeAll { $0 == id }
+        ordered.insert(id, at: 0)
+        recentChannels119[scope] = Array(ordered.prefix(20))
+        UserDefaults.standard.set(recentChannels119, forKey: "syn.native.recentChannels119")
+    }
+
     private var generation = 0
 
     var client: XtreamClient? {
@@ -57,14 +70,14 @@ import Combine
         playingURL = nil
         playingLiveID1142 = nil
         categories = []; channels = []; movies = []; shows = []; episodes = []; epg = []
-        section = .tv
+        section = .home
     }
     func loadCurrentSection() {
         generation += 1
         let token = generation
         categories = []; chosenCategory = ""
         channels = []; movies = []; shows = []; episodes = []
-        guard let client else { return }
+        guard let client else { busy = false; return }
         guard section != .dvr else { busy = false; return }
         busy = true
         error = nil
@@ -72,7 +85,7 @@ import Combine
         Task {
             do {
                 switch section {
-                case .tv, .favorites, .epg:
+                case .home, .tv, .favorites, .epg:
                     async let cats = client.liveCategories()
                     async let entries = client.liveStreams()
                     let (a, b) = try await (cats, entries)
@@ -118,6 +131,9 @@ import Combine
         do {
             playingURL = try client.liveURL(ch)
             playingLiveID1142 = ch.id
+            if let profile = selectedProfile {
+                rememberChannel119(ch.id, scope: "xtream:" + profile.id.uuidString)
+            }
             playingTitle = ch.name
             epg = []
             status = "Reproduciendo · VLC · \(ch.name)"

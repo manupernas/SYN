@@ -29,13 +29,110 @@ struct ContentView: View {
     }
     private func synM3UTune79(_ channel: SYNM3UChannel79) {
         synM3UPlaying79 = channel
+        if let profile = synM3UProfile79 {
+            state.rememberChannel119(channel.id, scope: "m3u:" + profile.id.uuidString)
+        }
     }
     private func synM3USelect79(_ profile: SYNM3UProfile79) {
         synM3UPlaying79 = nil
         synActiveM3UID79 = profile.id.uuidString
-        state.section = .tv
+        state.section = .home
     }
     @StateObject private var state = SYNState()
+    @StateObject private var synHomeTrends119 = SYNHomeTrends119()
+
+    private var synHomeScope119: String {
+        if let profile = synM3UProfile79 { return "m3u:" + profile.id.uuidString }
+        if let profile = state.selectedProfile { return "xtream:" + profile.id.uuidString }
+        return ""
+    }
+
+    private var synHomeChannels119: [SYNHomeChannel119] {
+        let ids = state.recentChannels119[synHomeScope119] ?? []
+        if synM3UProfile79 != nil {
+            return Array(ids.compactMap { id -> SYNHomeChannel119? in
+                guard let ch = synM3UStore79.channels.first(where: { $0.id == id }) else { return nil }
+                return SYNHomeChannel119(id: id, name: synCleanChannelName(ch.name),
+                    logo: ch.logo ?? "", fallback: "")
+            }.prefix(6))
+        }
+        return Array(ids.compactMap { id -> SYNHomeChannel119? in
+            guard let ch = state.channels.first(where: { $0.id == id }) else { return nil }
+            let original = ch.streamIcon ?? ""
+            let custom = synLogoOverrides[synLogoKey(ch)] ?? ""
+            return SYNHomeChannel119(id: id, name: synCleanChannelName(ch.name),
+                logo: custom.isEmpty ? original : custom, fallback: custom.isEmpty ? "" : original)
+        }.prefix(6))
+    }
+
+    private var synHomeLocalGuide119: [String: [SYNHomeProgram119]] {
+        guard synM3UProfile79 != nil else { return [:] }
+        var result: [String: [SYNHomeProgram119]] = [:]
+        for item in synHomeChannels119 {
+            guard let channel = synM3UStore79.channels.first(where: { $0.id == item.id }) else { continue }
+            result[item.id] = synM3UStore79.channelGuide(channel).map {
+                SYNHomeProgram119(title: $0.title, start: $0.start, end: $0.end)
+            }
+        }
+        return result
+    }
+
+    private var synHome119: some View {
+        SYNHome119(scope: synHomeScope119, channels: synHomeChannels119,
+            localGuide: synHomeLocalGuide119, isM3U: synM3UProfile79 != nil,
+            client: synM3UProfile79 == nil ? state.client : nil,
+            convertEPG: { entry in
+                guard let start = synEPGDate(entry.start, timestamp: entry.startTimestamp),
+                      let end = synEPGDate(entry.end, timestamp: entry.stopTimestamp), end > start else { return nil }
+                return SYNHomeProgram119(title: entry.titleText, start: start, end: end)
+            },
+            trends: synHomeTrends119,
+            loadingChannels: synM3UProfile79 == nil ? state.busy : synM3UStore79.loading,
+            onPlay: synHomePlay119,
+            onTV: { state.section = .tv },
+            onGuide: { state.section = .epg },
+            onMovie: { movie in
+                guard synM3UProfile79 == nil, state.client != nil else { return }
+                state.section = .movies
+                state.query = ""
+                state.tune(movie)
+                synLibraryPlayer76 = true
+                synLibraryEpisodesOpen76 = false
+            },
+            onSeries: { show in
+                guard synM3UProfile79 == nil, state.client != nil else { return }
+                state.section = .series
+                state.query = ""
+                synLibraryPlayer76 = false
+                state.loadEpisodes(show)
+                synLibraryEpisodesOpen76 = true
+            })
+            .overlay(alignment: .topLeading) {
+                if synSidebarCollapsed781 {
+                    Button { synSidebarCollapsed781 = false } label: {
+                        Image(systemName: "sidebar.left")
+                            .padding(8)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Mostrar barra lateral")
+                    .padding(7)
+                }
+            }
+    }
+
+    private func synHomePlay119(_ id: String) {
+        if synM3UProfile79 != nil {
+            guard let channel = synM3UStore79.channels.first(where: { $0.id == id }) else { return }
+            state.section = .tv
+            synM3UTune79(channel)
+        } else {
+            guard let channel = state.channels.first(where: { $0.id == id }) else { return }
+            state.section = .tv
+            synSelectedChannel75 = id
+            state.tune(channel)
+        }
+    }
     // SYN_DVR_SHARED_70: force UI refresh on shared recording stop/start.
     @State private var sharedRecorderRefresh70 = 0
     @State private var synRecordingCount71 = 0
@@ -249,7 +346,7 @@ struct ContentView: View {
                     Divider()
                 }
                 VStack(spacing: 0) {
-                    if !(synRecording94.file != nil && synRecordingFullscreen95) {
+                    if state.section != .home && !(synRecording94.file != nil && synRecordingFullscreen95) {
                     HStack(spacing: 10) {
                         Button {
                             withAnimation(.easeInOut(duration: 0.22)) {
@@ -277,7 +374,7 @@ struct ContentView: View {
                     Divider().opacity(0.24)
                     }
                     HStack(spacing: 0) {
-                    if synRecording94.file == nil && state.section != .dvr && state.section != .movies && state.section != .series && state.section != .epg {
+                    if synRecording94.file == nil && state.section != .home && state.section != .dvr && state.section != .movies && state.section != .series && state.section != .epg {
                         if let playlist = synM3UProfile79 {
                             SYNM3UChannelList79(store: synM3UStore79, profile: playlist, onTune: synM3UTune79)
                                 // AsyncImage M3U vuelve a consultar sus URLs conocidas.
@@ -292,8 +389,13 @@ struct ContentView: View {
                     ZStack {
                         detailColumn
                             // Mantener VLC del directo montado y conectado, pero no interactivo.
-                            .opacity(state.section == .epg || synRecording94.file != nil ? 0 : 1)
-                            .allowsHitTesting(state.section != .epg && synRecording94.file == nil)
+                            .opacity(state.section == .home || state.section == .epg || synRecording94.file != nil ? 0 : 1)
+                            .allowsHitTesting(state.section != .home && state.section != .epg && synRecording94.file == nil)
+                            .accessibilityHidden(state.section == .home)
+                        if state.section == .home && synRecording94.file == nil {
+                            synHome119
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
                         if state.section == .epg && synRecording94.file == nil {
                             if let playlist = synM3UProfile79 {
                                 SYNM3UGuide79(store: synM3UStore79, profile: playlist, onTune: synM3UTune79,
@@ -1363,7 +1465,7 @@ struct ContentView: View {
                                 }.padding(.vertical, 4)
                             }.buttonStyle(.plain)
                         }
-                    case .dvr: EmptyView()
+                    case .home, .dvr: EmptyView()
                     }
                 }
                 .listStyle(.plain).scrollContentBackground(.hidden).scrollIndicators(.automatic)
@@ -1581,6 +1683,7 @@ struct ContentView: View {
     // SYN_GTK_PORT_31 — Reordenación conservando el enum existente.
     private func synSidebarRank(_ section: SYNState.Section) -> Int {
         switch section {
+        case .home: return -1
         case .tv: return 0
         case .epg: return 1
         case .series: return 2
@@ -3541,7 +3644,7 @@ struct SYNChannelArtworkPill: View {
     }
 }
 
-private final class SYNChannelImageStore: ObservableObject {
+final class SYNChannelImageStore: ObservableObject {
     @Published var image: NSImage?
     @Published private(set) var hasOwnBackground = false
     @Published private(set) var ownBackgroundCrop: NSImage?

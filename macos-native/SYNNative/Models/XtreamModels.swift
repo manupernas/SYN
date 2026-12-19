@@ -34,16 +34,40 @@ struct LiveStream: Decodable, Identifiable, Hashable {
     }
 }
 
+// Optional provider metadata: ignore malformed values rather than rejecting catalogue.
+private func synHomeMetadata121<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K) -> Int? {
+    if let v = try? c.decode(Int.self, forKey: key) { return v > 0 ? v : nil }
+    if let text = try? c.decode(String.self, forKey: key) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let v = Int(clean), v > 0 { return v }
+        if clean.count >= 10, clean.dropFirst(4).first == "-" { return Int(clean.prefix(4)) }
+    }
+    return nil
+}
+
 struct MovieStream: Decodable, Identifiable, Hashable {
     let streamID: FlexibleID
     let name: String
     let categoryID: FlexibleID?
     let streamIcon: String?
     let containerExtension: String?
+    let homeTMDB121: Int?
+    let homeYear121: Int?
     var id: String { streamID.value }
     enum CodingKeys: String, CodingKey {
         case streamID = "stream_id", name, categoryID = "category_id"
         case streamIcon = "stream_icon", containerExtension = "container_extension"
+        case tmdb = "tmdb_id", tmdbAlt = "tmdb", year, releaseDate = "release_date", releaseDateAlt = "releasedate"
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        streamID = try c.decode(FlexibleID.self, forKey: .streamID)
+        name = try c.decode(String.self, forKey: .name)
+        categoryID = try c.decodeIfPresent(FlexibleID.self, forKey: .categoryID)
+        streamIcon = try c.decodeIfPresent(String.self, forKey: .streamIcon)
+        containerExtension = try c.decodeIfPresent(String.self, forKey: .containerExtension)
+        homeTMDB121 = synHomeMetadata121(c, .tmdb) ?? synHomeMetadata121(c, .tmdbAlt)
+        homeYear121 = synHomeMetadata121(c, .year) ?? synHomeMetadata121(c, .releaseDate) ?? synHomeMetadata121(c, .releaseDateAlt)
     }
 }
 
@@ -52,8 +76,22 @@ struct SeriesStream: Decodable, Identifiable, Hashable {
     let name: String
     let categoryID: FlexibleID?
     let cover: String?
+    let homeTMDB121: Int?
+    let homeYear121: Int?
     var id: String { seriesID.value }
-    enum CodingKeys: String, CodingKey { case seriesID = "series_id", name, categoryID = "category_id", cover }
+    enum CodingKeys: String, CodingKey {
+        case seriesID = "series_id", name, categoryID = "category_id", cover
+        case tmdb = "tmdb_id", tmdbAlt = "tmdb", year, releaseDate = "release_date", releaseDateAlt = "releaseDate", firstAirDate = "first_air_date"
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seriesID = try c.decode(FlexibleID.self, forKey: .seriesID)
+        name = try c.decode(String.self, forKey: .name)
+        categoryID = try c.decodeIfPresent(FlexibleID.self, forKey: .categoryID)
+        cover = try c.decodeIfPresent(String.self, forKey: .cover)
+        homeTMDB121 = synHomeMetadata121(c, .tmdb) ?? synHomeMetadata121(c, .tmdbAlt)
+        homeYear121 = synHomeMetadata121(c, .year) ?? synHomeMetadata121(c, .firstAirDate) ?? synHomeMetadata121(c, .releaseDate) ?? synHomeMetadata121(c, .releaseDateAlt)
+    }
 }
 
 struct SeriesEpisode: Decodable, Identifiable, Hashable {
