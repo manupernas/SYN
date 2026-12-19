@@ -36,11 +36,16 @@ import Combine
     @Published var epg: [EPGEntry] = []
     @Published var playingURL: URL?
     @Published var playingTitle = "Selecciona un canal"
+    // SYN_GUIDE_1142: referencia al canal real en reproduccion.
+    @Published private(set) var playingLiveID1142: String? = nil
     @Published var query = ""
     @Published var status = "Añade una fuente para comenzar"
     @Published var busy = false
     @Published var error: String?
     @Published var favorites: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "syn.native.favorites.v1") ?? [])
+    // SYN_FAVORITOS_114: orden propio y persistente; las claves incluyen el perfil.
+    @Published private(set) var favoriteOrder114: [String] = UserDefaults.standard.stringArray(
+        forKey: "syn.native.favorites.order.v114") ?? []
     private var generation = 0
 
     var client: XtreamClient? {
@@ -50,6 +55,7 @@ import Combine
     func select(_ profile: XtreamProfile) {
         selectedProfile = profile
         playingURL = nil
+        playingLiveID1142 = nil
         categories = []; channels = []; movies = []; shows = []; episodes = []; epg = []
         section = .tv
     }
@@ -111,6 +117,7 @@ import Combine
         guard let client else { return }
         do {
             playingURL = try client.liveURL(ch)
+            playingLiveID1142 = ch.id
             playingTitle = ch.name
             epg = []
             status = "Reproduciendo · VLC · \(ch.name)"
@@ -121,7 +128,7 @@ import Combine
     }
     func tune(_ film: MovieStream) {
         guard let client else { return }
-        do { playingURL = try client.movieURL(film); playingTitle = film.name; epg = [] }
+        do { playingURL = try client.movieURL(film); playingLiveID1142 = nil; playingTitle = film.name; epg = [] }
         catch { self.error = error.localizedDescription }
     }
     func loadEpisodes(_ show: SeriesStream) {
@@ -138,6 +145,7 @@ import Combine
         guard let client else { return }
         do {
             playingURL = try client.episodeURL(episode)
+            playingLiveID1142 = nil
             playingTitle = episode.title ?? "Episodio \(episode.episodeNum?.value ?? "0")"
             epg = []
         } catch { self.error = error.localizedDescription }
@@ -146,9 +154,56 @@ import Combine
         "\(selectedProfile?.id.uuidString ?? "no-profile"):\(id)"
     }
     func isFavorite(_ ch: LiveStream) -> Bool { favorites.contains(favoriteKey(ch.id)) }
+
+    // SYN_FAVORITOS_114: respeta el orden anterior del proveedor hasta que el
+    // usuario ordene. No mezcla canales que pertenezcan a otros perfiles.
+    func orderedFavorites114(_ list: [LiveStream]) -> [LiveStream] {
+        var ranks: [String: Int] = [:]
+        for (index, key) in favoriteOrder114.enumerated() where ranks[key] == nil {
+            ranks[key] = index
+        }
+        return list.enumerated().sorted { left, right in
+            let first = ranks[favoriteKey(left.element.id)] ?? Int.max
+            let second = ranks[favoriteKey(right.element.id)] ?? Int.max
+            return first == second ? left.offset < right.offset : first < second
+        }.map(\.element)
+    }
+
+    // SYN_FAVORITOS_114: se arrastra el asa y se suelta sobre la fila destino.
+    // Se persiste inmediatamente, y solo se reordenan favoritos del perfil activo.
+    func moveFavorite114(_ source: String, to destination: String) {
+        guard source != destination, favorites.contains(source), favorites.contains(destination) else { return }
+        var visible = orderedFavorites114(channels.filter { favorites.contains(favoriteKey($0.id)) })
+            .map { favoriteKey($0.id) }
+        guard let from = visible.firstIndex(of: source),
+              let to = visible.firstIndex(of: destination) else { return }
+        let item = visible.remove(at: from)
+        visible.insert(item, at: to)
+        let replaced = Set(visible)
+        favoriteOrder114.removeAll { replaced.contains($0) }
+        favoriteOrder114.append(contentsOf: visible)
+        UserDefaults.standard.set(favoriteOrder114, forKey: "syn.native.favorites.order.v114")
+    }
+
     func toggleFavorite(_ ch: LiveStream) {
         let key = favoriteKey(ch.id)
-        if favorites.contains(key) { favorites.remove(key) } else { favorites.insert(key) }
+        if favorites.contains(key) {
+            favorites.remove(key)
+            favoriteOrder114.removeAll { $0 == key }
+        } else {
+            // Migración de favoritos existentes: conservar su orden de la lista
+            // actual antes de añadir uno nuevo al final.
+            let existing = orderedFavorites114(channels.filter { favorites.contains(favoriteKey($0.id)) })
+                .map { favoriteKey($0.id) }
+            var known = Set(favoriteOrder114)
+            for item in existing where !known.contains(item) {
+                favoriteOrder114.append(item)
+                known.insert(item)
+            }
+            favorites.insert(key)
+            favoriteOrder114.append(key)
+        }
         UserDefaults.standard.set(Array(favorites), forKey: "syn.native.favorites.v1")
+        UserDefaults.standard.set(favoriteOrder114, forKey: "syn.native.favorites.order.v114")
     }
 }

@@ -45,6 +45,8 @@ struct ContentView: View {
     @State private var synWasRecording71 = false
     // SYN_EPG_MARGINS_90: per-program prompt, scheduling uses the existing unified DVR queue.
     @State private var synEPGPending90: SYNEPGMarginRequest90?
+    // SYN_EPG_INFO_CONTEXTUAL_115 — información solo tras solicitud del usuario.
+    @State private var synEPGInfoRequest115: SYNEPGInfoRequest115?
     @State private var synDVR54Message = ""
     @State private var synDVR54Jobs: [(id: String, title: String, start: Date, end: Date, state: String)] = []
     @StateObject private var synDVR53 = SYNDVRRecorder53()
@@ -74,6 +76,8 @@ struct ContentView: View {
     @State private var synGuideCategory73 = ""
     @State private var synGuideSearch73 = ""
     @State private var synGuideFavorites73 = false
+    // SYN_FAVORITOS_114: arrastre local, sin afectar los gestos de sintonización.
+    @State private var synFavoriteDragKey114 = ""
 
 
     @AppStorage("syn.native.lastProfileID")
@@ -127,7 +131,7 @@ struct ContentView: View {
         let profilePrefix = (state.selectedProfile?.id.uuidString ?? "no-profile") + ":"
         let favoriteKeys = state.favorites
 
-        return state.channels.filter { channel in
+        let filtered = state.channels.filter { channel in
             if !category.isEmpty && channel.categoryID?.value != category {
                 return false
             } 
@@ -143,6 +147,8 @@ struct ContentView: View {
 
             return true
         }
+        // SYN_FAVORITOS_114: afecta solamente a la pestaña Favoritos, nunca TV o EPG.
+        return onlyFavorites ? state.orderedFavorites114(filtered) : filtered
     }
 
     private var colors: SYNApplePalette52 {
@@ -373,6 +379,10 @@ struct ContentView: View {
             } onClose: {
                 synEPGPending90 = nil
             }
+        }
+        // La ficha informativa no se abre al pasar el ratón: requiere clic derecho.
+        .sheet(item: $synEPGInfoRequest115) { request in
+            SYNEPGInfoSheet115(item: request.item, start: request.start, end: request.end)
         }
         .sheet(isPresented: $synSettingsVisible58) {
             synSettingsSheet58
@@ -1247,6 +1257,11 @@ struct ContentView: View {
             } else if state.busy {
                 ProgressView("Consultando Xtream…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                // SYN_FAVORITOS_1141: ScrollView evita que la selección nativa
+                // de List monopolice el gesto inicial de arrastre.
+                if state.section == .favorites {
+                    synFavoritesList1141
+                } else {
                 List {
                     switch state.section {
                     case .tv, .favorites, .epg:
@@ -1288,9 +1303,36 @@ struct ContentView: View {
                                             ? colors.accent : colors.muted
                                         )
                                 }.buttonStyle(.plain).help("Favorito")
+                                // SYN_FAVORITOS_114: asa independiente para no
+                                // interferir con un clic/ doble clic de reproducción.
+                                if state.section == .favorites && state.chosenCategory.isEmpty &&
+                                   state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    Image(systemName: "line.3.horizontal")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(colors.muted)
+                                        .frame(width: 30, height: 27)
+                                        .contentShape(Rectangle())
+                                        .onDrag {
+                                            let key = state.favoriteKey(ch.id)
+                                            synFavoriteDragKey114 = key
+                                            return NSItemProvider(object: key as NSString)
+                                        }
+                                        .help("Arrastra para reordenar los favoritos")
+                                }
                             }
                             .padding(.vertical, 4)
                             .listRowBackground(synSelectedChannel75 == ch.id ? colors.accent.opacity(0.14) : Color.clear)
+                            // SYN_FAVORITOS_114: solo aceptar drops locales en una
+                            // lista sin filtros, para evitar reordenamientos ambiguos.
+                            .onDrop(of: ["public.utf8-plain-text"], isTargeted: nil) { providers in
+                                guard !providers.isEmpty, state.section == .favorites,
+                                      state.chosenCategory.isEmpty,
+                                      state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                      !synFavoriteDragKey114.isEmpty else { return false }
+                                state.moveFavorite114(synFavoriteDragKey114, to: state.favoriteKey(ch.id))
+                                synFavoriteDragKey114 = ""
+                                return true
+                            }
                             .onAppear {
                                 guard ch.id == synDisplayedChannels
                                     .prefix(synVisibleLimit)
@@ -1325,6 +1367,7 @@ struct ContentView: View {
                     }
                 }
                 .listStyle(.plain).scrollContentBackground(.hidden).scrollIndicators(.automatic)
+                } // List original para TV, Cine, Series y Guía.
             }
             HStack {
                 Text(state.status).lineLimit(1)
@@ -1334,6 +1377,106 @@ struct ContentView: View {
         }
         .foregroundStyle(colors.foreground)
         .background(colors.panel)
+    }
+
+
+    // SYN_FAVORITOS_1141: el asa no pertenece a una List seleccionable.
+    // Los favoritos se muestran en el mismo orden guardado por SYNState.
+    private var synFavoritesList1141: some View {
+        ScrollView(.vertical) {
+            LazyVStack(spacing: 2) {
+                ForEach(Array(synDisplayedChannels.prefix(synVisibleLimit))) { ch in
+                    synChannelRow1141(ch, allowsDragging: true)
+                        .padding(.horizontal, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            synSelectedChannel75 == ch.id ? colors.accent.opacity(0.14) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 8)
+                        )
+                        .contentShape(Rectangle())
+                        .dropDestination(for: String.self) { items, _ in
+                            // Aceptar únicamente claves locales de este perfil.
+                            guard state.section == .favorites,
+                                  state.chosenCategory.isEmpty,
+                                  state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                  let source = items.first,
+                                  let profileID = state.selectedProfile?.id.uuidString,
+                                  source.hasPrefix(profileID + ":"),
+                                  state.favorites.contains(source) else { return false }
+                            let destination = state.favoriteKey(ch.id)
+                            guard source != destination else { return false }
+                            state.moveFavorite114(source, to: destination)
+                            return true
+                        }
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+        }
+        .scrollIndicators(.automatic)
+    }
+
+    // SYN_FAVORITOS_1141: misma fila y mismos gestos de sintonización que TV.
+    // Solo el asa, como vista hermana independiente, inicia el arrastre.
+    private func synChannelRow1141(_ ch: LiveStream, allowsDragging: Bool) -> some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 9) {
+                synChannelPill(ch)
+                    .contextMenu { synLogoMenu(ch) }
+                Text(synCleanChannelName(ch.name))
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+            // Un clic SELECCIONA; doble clic sintoniza. Arrastrar el asa no toca esto.
+            .gesture(TapGesture(count: 2)
+                .exclusively(before: TapGesture(count: 1))
+                .onEnded { gesture in
+                    switch gesture {
+                    case .first:
+                        synSelectedChannel75 = ch.id
+                        state.tune(ch)
+                    case .second:
+                        synSelectedChannel75 = ch.id
+                    }
+                })
+            .background(
+                synSelectedChannel75 == ch.id ? colors.accent.opacity(0.22) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+            )
+            .help("Un clic selecciona · Doble clic reproduce")
+
+            Button { state.toggleFavorite(ch) } label: {
+                Image(systemName: state.favorites.contains(state.favoriteKey(ch.id)) ? "heart.fill" : "heart")
+                    .foregroundStyle(
+                        state.favorites.contains(state.favoriteKey(ch.id))
+                        ? colors.accent : colors.muted
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("Favorito")
+
+            if allowsDragging && state.chosenCategory.isEmpty &&
+               state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(colors.muted)
+                    .frame(width: 30, height: 27)
+                    .contentShape(Rectangle())
+                    .draggable(state.favoriteKey(ch.id))
+                    .help("Arrastra para reordenar los favoritos")
+            }
+        }
+        .padding(.vertical, 4)
+        .onAppear {
+            guard ch.id == synDisplayedChannels.prefix(synVisibleLimit).last?.id else { return }
+            if synVisibleLimit < synDisplayedChannels.count {
+                synVisibleLimit += 100
+            }
+        }
     }
 
     private func channelAvatar(_ title: String, image: String?) -> some View {
@@ -1515,7 +1658,12 @@ struct ContentView: View {
             if inFullGuide && !text.isEmpty && !channel.name.localizedCaseInsensitiveContains(text) { return false }
             return true
         }
-        return Array(base.prefix(synGuideVisibleCount))
+        // SYN_FAVORITOS_1141: guía inferior y lista de Favoritos comparten orden.
+        // La guía general sigue manteniendo el orden del proveedor.
+        let shouldOrderFavorites1142 = (inFullGuide && synGuideFavorites73) ||
+            (!inFullGuide && state.section == .favorites)
+        let sorted = shouldOrderFavorites1142 ? state.orderedFavorites114(base) : base
+        return Array(sorted.prefix(synGuideVisibleCount))
     }
 
     private func synEPGDate(_ input: String?, timestamp: FlexibleID? = nil) -> Date? {
@@ -1645,11 +1793,15 @@ struct ContentView: View {
             }
             return true
         }
-        let next = min(total.count, synGuideVisibleCount + 20)
+        // La paginación también debe pedir EPG en el orden de Favoritos.
+        let orderedTotal = (state.section == .favorites ||
+                            (state.section == .epg && synGuideFavorites73))
+            ? state.orderedFavorites114(total) : total
+        let next = min(orderedTotal.count, synGuideVisibleCount + 20)
         guard next > synGuideVisibleCount else { return }
         synGuideNextPageBusy77 = true
         defer { synGuideNextPageBusy77 = false }
-        let updates = await synFetchGuide77(Array(total.prefix(next)), client: client)
+        let updates = await synFetchGuide77(Array(orderedTotal.prefix(next)), client: client)
         let check = "\(state.selectedProfile?.id.uuidString ?? "-")|\(state.section.rawValue)|\(state.section == .epg ? synGuideCategory73 : state.chosenCategory)|\(synGuideFavorites73)|\(synGuideSearch73)"
         guard !Task.isCancelled, check == scope else { return }
         synGuideEntries.merge(updates) { _, new in new }
@@ -1684,7 +1836,6 @@ struct ContentView: View {
             .padding(7)
             .frame(width: max(28, w - 3), height: SYNResponsiveSplit7106.rowHeight - 2, alignment: .leading)
             .modifier(SYNEPGGradient7104(tint: synGuideColor(index), enabled: synEPGGlass78))
-            .modifier(SYNEPGInfoCard(item: item, start: synEPGDate(item.start, timestamp: item.startTimestamp), end: synEPGDate(item.end, timestamp: item.stopTimestamp)))
             .contextMenu {
                 Button("Programar grabación…") {
                     guard let begin = synEPGDate(item.start, timestamp: item.startTimestamp),
@@ -1698,6 +1849,15 @@ struct ContentView: View {
                         synEPGPending90 = SYNEPGMarginRequest90(url: link, channel: channel.name,
                             title: item.titleText, start: begin, end: finish)
                     } catch { synDVR54Message = "No se pudo preparar la grabación: \(error.localizedDescription)" }
+                }
+                Button {
+                    synEPGInfoRequest115 = SYNEPGInfoRequest115(
+                        item: item,
+                        start: synEPGDate(item.start, timestamp: item.startTimestamp),
+                        end: synEPGDate(item.end, timestamp: item.stopTimestamp)
+                    )
+                } label: {
+                    Label("Información del programa", systemImage: "info.circle")
                 }
             }
             // SYN_EPG_OFFSET_RESTORE_772: situar la pastilla en su hora real.
@@ -1903,6 +2063,14 @@ struct ContentView: View {
         }
         .onChange(of: state.section) { _, _ in synGuideVisibleCount = 20; synGuideScope = "" }
         .onChange(of: state.chosenCategory) { _, _ in synGuideVisibleCount = 20; synGuideScope = "" }
+        .onChange(of: state.favoriteOrder114) { _, _ in
+            // Si un canal entra en las primeras filas, cargar su EPG sin
+            // esperar a cambiar de pestaña ni reiniciar el reproductor.
+            if state.section == .favorites {
+                synGuideScope = ""
+                Task { await synLoadMultiGuide() }
+            }
+        }
         .task(id: "\(state.selectedProfile?.id.uuidString ?? "-")|\(state.section.rawValue)|\(state.section == .epg ? synGuideCategory73 : state.chosenCategory)|\(synGuideFavorites73)|\(synGuideSearch73)|\(state.channels.count)|\(synGuideVisibleCount)") {
             await synLoadMultiGuide()
         }
@@ -1975,6 +2143,29 @@ struct ContentView: View {
         }
         synEPGPending90 = SYNEPGMarginRequest90(url: channel.stream, channel: channel.name,
             title: program.title, start: program.start, end: program.end)
+    }
+
+    // SYN_GUIDE_1142: la guia se abre en Favoritos si el canal actual
+    // pertenece a ellos; en caso contrario muestra su categoria.
+    // Nunca utilizamos la fila seleccionada para decidir el destino.
+    private func synOpenPlayingGuide1142() {
+        if synM3UProfile79 != nil {
+            state.section = .epg // La guia M3U mantiene su propio contexto.
+            return
+        }
+        let channel = synAvailableChannels74.first { $0.id == state.playingLiveID1142 }
+        if let channel {
+            let isFavourite = state.isFavorite(channel)
+            synGuideFavorites73 = isFavourite
+            synGuideCategory73 = isFavourite ? "" : (channel.categoryID?.value ?? "")
+        } else {
+            synGuideFavorites73 = false
+            synGuideCategory73 = ""
+        }
+        synGuideSearch73 = ""
+        synGuideVisibleCount = 20
+        synGuideScope = ""
+        state.section = .epg
     }
 
     // SYN_GUIDE_DVR_73: una ÚNICA pantalla de guía, accesible por barra lateral y fullscreen.
@@ -2135,15 +2326,23 @@ struct ContentView: View {
                 Rectangle().fill(Color.black)
                 VLCPlayerView(url: synM3UProfile79 == nil ? state.playingURL : synM3UPlaying79?.stream,
                     channelTitle: synM3UProfile79 == nil ? state.playingTitle : (synM3UPlaying79?.name ?? "Selecciona un canal"),
+                    // SYN_FULLSCREEN_BADGES_115: nombre real del perfil activo.
+                    profileName115: synM3UProfile79?.name ?? state.selectedProfile?.name ?? "SYN",
                     onPreviousChannel: { synFullscreenZap59(-1) },
                     onNextChannel: { synFullscreenZap59(1) },
-                    onOpenGuide: { state.section = .epg },
+                    onOpenGuide: { synOpenPlayingGuide1142() },
                     nowProgram70: synM3UProfile79 == nil ? synSchedule70(for: state.channels.first(where: { $0.name == state.playingTitle })).0 : synM3UNowNext79.0,
                     nextProgram70: synM3UProfile79 == nil ? synSchedule70(for: state.channels.first(where: { $0.name == state.playingTitle })).1 : synM3UNowNext79.1,
                     guideChannels70: synM3UProfile79 == nil ? synFullscreenGuide70 : synM3UStore79.channels.map { ch in
                         SYNGuideChannel70(id: ch.id, name: ch.name, now: "", next: "", isFavorite: false,
                             category: ch.group, logo: ch.logo ?? "")
                     },
+                    currentGuideChannelID1142: synM3UProfile79 == nil
+                        ? (state.playingLiveID1142 ?? "")
+                        : (synM3UPlaying79?.id ?? ""),
+                    favoriteGuideOrderIDs1142: synM3UProfile79 == nil
+                        ? state.orderedFavorites114(synAvailableChannels74.filter { state.isFavorite($0) }).map(\.id)
+                        : [],
                     tune70: { id in
                         if synM3UProfile79 != nil {
                             if let channel = synM3UStore79.channels.first(where: { $0.id == id }) { synM3UTune79(channel) }
@@ -3074,94 +3273,43 @@ private struct SYNEPGGradient7104: ViewModifier {
     }
 }
 
-// SYN_EPG_POPOVER_797 — AppKit calcula el anclaje en la posición REAL del ratón,
-// incluso tras el desplazamiento horizontal de la guía. Evita que la ficha salte
-// al origen de la fila o aparezca encima de la columna de canales.
-private struct SYNEPGInfoCard: ViewModifier {
+// SYN_EPG_INFO_CONTEXTUAL_115 — ficha a petición mediante menú contextual.
+// No conserva temporizadores de hover ni anclas NSPopover automáticas.
+private struct SYNEPGInfoRequest115: Identifiable {
+    let id = UUID()
     let item: EPGEntry
     let start: Date?
     let end: Date?
-    @State private var shown = false
-    @State private var hoverTask: Task<Void, Never>?
+}
 
-    func body(content: Content) -> some View {
-        content
-            .onHover { inside in
-                hoverTask?.cancel()
-                if inside {
-                    hoverTask = Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(480))
-                        guard !Task.isCancelled else { return }
-                        shown = true
-                    }
-                } else {
-                    shown = false
+private struct SYNEPGInfoSheet115: View {
+    @Environment(\.dismiss) private var dismiss
+    let item: EPGEntry
+    let start: Date?
+    let end: Date?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Label("Información del programa", systemImage: "info.circle")
+                    .font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(.secondary)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Cerrar información del programa")
             }
-            .overlay {
-                SYNEPGHoverAnchor797(isPresented: shown, item: item, start: start, end: end)
-                    .allowsHitTesting(false)
-            }
-            .onDisappear { hoverTask?.cancel(); shown = false }
-    }
-}
-
-private final class SYNEPGNoninteractiveAnchor797: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
-private struct SYNEPGHoverAnchor797: NSViewRepresentable {
-    let isPresented: Bool
-    let item: EPGEntry
-    let start: Date?
-    let end: Date?
-
-    final class Coordinator {
-        let popover = NSPopover()
-        init() {
-            popover.behavior = .applicationDefined
-            popover.animates = false
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+            Divider()
+            SYNEPGPopoverContent797(item: item, start: start, end: end)
+                .padding(.bottom, 10)
         }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> SYNEPGNoninteractiveAnchor797 {
-        SYNEPGNoninteractiveAnchor797(frame: .zero)
-    }
-
-    func updateNSView(_ view: SYNEPGNoninteractiveAnchor797, context: Context) {
-        let popover = context.coordinator.popover
-        guard isPresented else {
-            if popover.isShown { popover.close() }
-            return
-        }
-        guard !popover.isShown, let window = view.window,
-              let contentView = window.contentView else { return }
-
-        // SYN_EPG_POPOVER_7108 — anclar al puntero REAL, no al origen de la
-        // fila virtual (14.550 pt). El borde vertical anterior (.maxY) ponía
-        // la burbuja ENCIMA del ratón, sobre filas diferentes en la EPG inferior.
-        // Abrimos al LADO del puntero: la flecha permanece a la altura de la
-        // pastilla bajo el ratón incluso con scroll vertical y horizontal.
-        let screenPoint = NSEvent.mouseLocation
-        let windowPoint = window.convertPoint(fromScreen: screenPoint)
-        let mouse = contentView.convert(windowPoint, from: nil)
-        guard contentView.bounds.contains(mouse) else { return }
-
-        // Seleccionar izquierda/derecha según el espacio real de la pantalla;
-        // evita que AppKit desplace la ficha de vuelta hacia la parte superior.
-        let visibleFrame = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
-        let spaceRight = visibleFrame.maxX - screenPoint.x
-        let spaceLeft = screenPoint.x - visibleFrame.minX
-        let preferredSide: NSRectEdge = (spaceRight >= 380 || spaceRight >= spaceLeft)
-            ? .maxX : .minX
-
-        popover.contentViewController = NSHostingController(rootView: SYNEPGPopoverContent797(
-            item: item, start: start, end: end
-        ))
-        popover.show(relativeTo: NSRect(x: mouse.x, y: mouse.y, width: 3, height: 3),
-                     of: contentView, preferredEdge: preferredSide)
+        .frame(width: 390)
     }
 }
 

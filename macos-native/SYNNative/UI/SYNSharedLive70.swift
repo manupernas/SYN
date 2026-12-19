@@ -337,6 +337,9 @@ struct SYNFullscreenGuide70: View {
     let close: () -> Void
     let load: (String) async -> [SYNGuideProgramme74]
     let schedule: (String, String, Date, Date) throws -> Void
+    // SYN_GUIDE_1142: contexto del canal actual y orden de favoritos.
+    var playingChannelID1142: String = ""
+    var favoriteOrderIDs1142: [String] = []
     @State private var pendingMargin90: SYNFullscreenMarginRequest90?
     @State private var query = ""
     @State private var favorites = false
@@ -355,11 +358,21 @@ struct SYNFullscreenGuide70: View {
         Array(Set(channels.map(\.category))).filter { !$0.isEmpty }.sorted()
     }
     private var filtered: [SYNGuideChannel70] {
-        channels.filter { channel in
+        let eligible = channels.filter { channel in
             (!favorites || channel.isFavorite) &&
             (category.isEmpty || channel.category == category) &&
             (query.isEmpty || channel.name.localizedStandardContains(query))
         }
+        guard favorites else { return eligible }
+        var rank: [String: Int] = [:]
+        for (i, id) in favoriteOrderIDs1142.enumerated() where rank[id] == nil {
+            rank[id] = i
+        }
+        return eligible.enumerated().sorted {
+            let a = rank[$0.element.id] ?? Int.max
+            let b = rank[$1.element.id] ?? Int.max
+            return a == b ? $0.offset < $1.offset : a < b
+        }.map(\.element)
     }
     // SYN_FULLSCREEN_GUIDE_82: mostrar todas las filas disponibles sin
     // recortarlas por un canal cuya EPG todavía no se ha descargado.
@@ -437,6 +450,7 @@ struct SYNFullscreenGuide70: View {
 
     }
     var body: some View {
+        GeometryReader { fullscreenSize1142 in
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 15) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -479,8 +493,8 @@ struct SYNFullscreenGuide70: View {
                 GeometryReader { guideArea83 in
                     // Se aprovecha la altura del monitor sin fabricar canales nuevos.
                     // Con muchos canales las filas mantienen su altura y hay scroll vertical.
-                    let visibleRowHeight83 = max(rowHeight,
-                        min(90, (guideArea83.size.height - 40) / CGFloat(max(1, shown.count))))
+                    // La lista de favoritos nunca agranda filas porque haya pocos.
+                    let visibleRowHeight83 = rowHeight
                     ScrollView(.vertical) {
                         HStack(alignment: .top, spacing: 0) {
                             VStack(spacing: 2) {
@@ -555,7 +569,8 @@ struct SYNFullscreenGuide70: View {
         }
         .buttonStyle(.bordered)
         .foregroundStyle(.white)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(width: fullscreenSize1142.size.width,
+               height: fullscreenSize1142.size.height, alignment: .topLeading)
         .background(Color.black)
         .environment(\.colorScheme, .dark)
         .sheet(item: $pendingMargin90) { request in
@@ -568,6 +583,14 @@ struct SYNFullscreenGuide70: View {
         .task(id: "\(category)|\(favorites)|\(query)|\(limit)") {
             await preloadFullGuide77()
         }
+        .onAppear {
+            if let current = channels.first(where: { $0.id == playingChannelID1142 }) {
+                favorites = current.isFavorite
+                category = current.isFavorite ? "" : current.category
+                limit = 35
+            }
+        }
+        } // GeometryReader ocupa la anchura real del Space fullscreen.
     }
 }
 

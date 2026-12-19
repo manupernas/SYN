@@ -330,6 +330,10 @@ final class SYNVideoHost: NSView {
     }
     private var slider: NSSlider?
     private var channelLabel: NSTextField?
+    // SYN_FULLSCREEN_BADGES_115: etiquetas dinámicas, sin tocar reproducción.
+    private var activeProfileName115 = "SYN"
+    private weak var fullscreenResolutionLabel115: NSTextField?
+    private weak var fullscreenProfileLabel115: NSTextField?
     // SYN_FS_CLICK_1122: clic para mostrar/ocultar, autoocultar tras 8 s sin interacción.
     private var synUniformDim621: SYNFullscreenUniformDim621?
     private var synHUDIsVisible621 = false
@@ -342,6 +346,9 @@ final class SYNVideoHost: NSView {
     var programNow70 = SYNProgram70(title: "", start: nil, end: nil)
     var programNext70 = SYNProgram70(title: "", start: nil, end: nil)
     var guideChannels70: [SYNGuideChannel70] = []
+    // SYN_GUIDE_1142: datos de presentacion; no modifica VLCKit ni su sesion.
+    var guideCurrentChannelID1142 = ""
+    var guideFavoriteOrderIDs1142: [String] = []
     var onGuideRefresh70: (() -> Void)?
     var onLoadGuideProgrammes74: ((String) async -> [SYNGuideProgramme74])?
     var onSelectChannel70: ((String) -> Void)?
@@ -361,14 +368,16 @@ final class SYNVideoHost: NSView {
     private var poolJoinInFlight110 = false
     private var lastPoolJoin110: TimeInterval = 0
     private var missingPoolPolls110 = 0
-    // SYN_RECONNECT_112: únicamente monitoriza VLCKit; no hace reintentos ni retunes.
+    // SYN_RECONNECT_113: progreso de fotogramas realmente presentados por VLC.
+    // Nunca reabre el upstream del motor DVR; los reintentos solo afectan al visor.
     private let reconnectDisplay112 = SYNReconnectDisplay112()
     private var reconnectHosting112: SYNReconnectHosting112?
     private var reconnectTimer112: Timer?
-    private var reconnectSuspectedAt112: TimeInterval?
-    private var reconnectRecoveredAt112: TimeInterval?
     private var reconnectShownAt112: TimeInterval?
     private var reconnectRouteChangedAt112 = ProcessInfo.processInfo.systemUptime
+    private var reconnectLastFrames113 = 0
+    private var reconnectLastFrameAt113 = ProcessInfo.processInfo.systemUptime
+    private var reconnectLastRetryAt113: TimeInterval = -1_000_000
     private var replaying70 = false
     private var recButton70: NSButton?
     private var nowLabel70: NSTextField?
@@ -393,8 +402,26 @@ final class SYNVideoHost: NSView {
         channelLabel?.stringValue = Self.cleanChannelName72(title)
     }
 
+    func configureProfile115(_ name: String) {
+        let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        activeProfileName115 = cleaned.isEmpty ? "SYN" : cleaned
+        fullscreenProfileLabel115?.stringValue = "Perfil · " + activeProfileName115
+        fullscreenProfileLabel115?.toolTip = activeProfileName115
+    }
+
     #if canImport(VLCKit)
-    private let player = VLCMediaPlayer()
+    // SYN_DEINTERLACE_118: modo ligero automático para televisión entrelazada.
+    // 'linear' conserva los campos de vídeo y reduce el coste del filtro X.
+    // VLC solo desentrelaza cuando detecta material entrelazado (-1=auto).
+    // Para volver a X (sin recompilar):
+    // defaults write com.mrseivane.SYNNativeAlpha syn.native.vlc.deinterlace118 -string x
+    private static func makeVLCPlayer118() -> VLCMediaPlayer {
+        let choice = UserDefaults.standard.string(forKey: "syn.native.vlc.deinterlace118") ?? "linear"
+        let approved: Set<String> = ["linear", "blend", "x", "auto"]
+        let mode = approved.contains(choice) ? choice : "linear"
+        return VLCMediaPlayer(options: ["--deinterlace=-1", "--deinterlace-mode=\(mode)"])
+    }
+    private let player = SYNVideoHost.makeVLCPlayer118()
     #endif
 
     override init(frame frameRect: NSRect) {
@@ -447,99 +474,126 @@ final class SYNVideoHost: NSView {
     }
 
     private func resetReconnect112() {
-        reconnectRouteChangedAt112 = ProcessInfo.processInfo.systemUptime
-        reconnectSuspectedAt112 = nil
-        reconnectRecoveredAt112 = nil
+        let now = ProcessInfo.processInfo.systemUptime
+        reconnectRouteChangedAt112 = now
+        reconnectLastFrameAt113 = now
+        reconnectLastFrames113 = 0
+        reconnectLastRetryAt113 = -1_000_000
         reconnectShownAt112 = nil
         reconnectDisplay112.visible = false
         reconnectDisplay112.prolonged = false
     }
 
-    // SYN_RECONNECT_1121: la esfera requiere indicios corroborados de corte.
-    // "buffering" en VLCKit NO equivale necesariamente a vídeo detenido.
-    // Se prioriza no dar falsos positivos, aunque se tarde en detectar cortes.
+    private func clearReconnect113() {
+        reconnectShownAt112 = nil
+        reconnectDisplay112.visible = false
+        reconnectDisplay112.prolonged = false
+    }
+
+    // Solo reiniciamos la instancia VLC que está mostrando el canal.
+    // Para el HLS compartido se usa SIEMPRE el URL local existente,
+    // sin solicitar un segundo flujo al proveedor ni reiniciar FFmpeg/DVR.
+    private func restartStalledViewer113(_ viewerURL: URL, now: TimeInterval) {
+        #if canImport(VLCKit)
+        let firstShown = reconnectShownAt112 ?? now
+        player.stop()
+        playMedia70(viewerURL)
+        // playMedia70 reinicia el diagnóstico. Mantener la esfera visible durante
+        // el reintento y retirarla tan pronto llegue el primer fotograma nuevo.
+        reconnectShownAt112 = firstShown
+        reconnectDisplay112.visible = true
+        reconnectDisplay112.prolonged = now - firstShown >= 11
+        reconnectLastRetryAt113 = now
+        #endif
+    }
+
+    // SYN_RECONNECT_113: player.isPlaying NO prueba que el vídeo avance.
+    // VLCKit informa cuántas imágenes se han presentado realmente; cuando ese
+    // contador crece, se ha recuperado la reproducción aunque el estado VLC
+    // siga en .buffering. No hacemos capturas, OCR ni vigilancia de píxeles.
     private func inspectReconnect112() {
         #if canImport(VLCKit)
-        // Nunca bloquear imagen válida por cambios de fuente, pausa, AirPlay o VOD.
+        let now = ProcessInfo.processInfo.systemUptime
+        // No diagnosticar VOD, pausa voluntaria, AirPlay, zapping o timeshift.
         guard let url = currentURL,
               ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
               !["mp4", "mkv", "avi", "mov", "m4v"].contains(url.pathExtension.lowercased()),
               !pausedByUser, airPlay797.player == nil, !replaying70,
               !liveTransitioning910, !poolJoinInFlight110 else {
-            reconnectSuspectedAt112 = nil
-            reconnectRecoveredAt112 = nil
-            reconnectDisplay112.visible = false
-            reconnectDisplay112.prolonged = false
+            reconnectLastFrameAt113 = now
+            clearReconnect113()
             return
         }
 
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - reconnectRouteChangedAt112 >= 7.0 else { return }
+        // macOS puede suspender el dibujado de una ventana oculta.
+        // No confundir ahorro de recursos o Mission Control con falta de señal.
+        guard let viewingWindow = canvas.window,
+              viewingWindow.isVisible,
+              viewingWindow.occlusionState.contains(.visible) else {
+            reconnectLastFrameAt113 = now
+            clearReconnect113()
+            return
+        }
+
+        let pictures = max(0, Int(player.media?.numberOfDisplayedPictures ?? 0))
+        if pictures > reconnectLastFrames113 {
+            reconnectLastFrames113 = pictures
+            reconnectLastFrameAt113 = now
+            reconnectLastRetryAt113 = -1_000_000
+            clearReconnect113()
+            return
+        }
+        if pictures < reconnectLastFrames113 {
+            // VLC ha reiniciado internamente sus estadísticas (nuevo decoder).
+            reconnectLastFrames113 = pictures
+            reconnectLastFrameAt113 = now
+            clearReconnect113()
+            return
+        }
+
+        // Tras sintonizar un canal conceder al decodificador unos segundos.
+        if now - reconnectRouteChangedAt112 < 7.0 && !reconnectDisplay112.visible { return }
+        let stalledFor = now - reconnectLastFrameAt113
         let state = player.state
+        let hardFailure = state == .error || state == .ended || state == .stopped
+        let buffering = state == .buffering || state == .opening
+        let hadVideo = reconnectLastFrames113 > 0
+        let videoIdentified = player.numberOfVideoTracks > 0 || player.videoSize.width > 0
 
-        // Veto absoluto: si VLC dice que reproduce, NO tapar el vídeo.
-        // Incluso si state == .buffering en un instante transitorio.
-        if player.isPlaying || state == .playing {
-            reconnectSuspectedAt112 = nil
-            reconnectRecoveredAt112 = nil
-            reconnectShownAt112 = nil
-            reconnectDisplay112.visible = false
-            reconnectDisplay112.prolonged = false
+        // Un canal que mostró fotogramas y ahora no muestra ninguno es una
+        // congelación real, aunque VLCKit siga diciendo «playing».
+        // Un arranque sin imagen exige más margen para no tapar transitorios.
+        let stalledVideo = hadVideo && stalledFor >= 11.0
+        let failedToStart = !hadVideo && stalledFor >= 17.0 &&
+            (hardFailure || buffering || videoIdentified)
+        guard stalledVideo || failedToStart else {
+            clearReconnect113()
             return
         }
 
-        let severe = state == .error || state == .ended || state == .stopped
-        let waiting = state == .buffering || state == .opening
-
-        // El HLS compartido dispone de una segunda prueba objetiva:
-        // una lista m3u8 realmente estancada, no solo el estado de VLC.
-        let confirmed: Bool
-        if usingSharedPool110 == true {
-            if let stream = liveSession70 {
-                let attrs = try? FileManager.default.attributesOfItem(atPath: stream.playlist.path)
-                if let modified = attrs?[.modificationDate] as? Date {
-                    let age = Date().timeIntervalSince(modified)
-                    // Evita falsos positivos con segmentos largos o escritura lenta.
-                    confirmed = (severe || waiting) && age >= 18.0
-                } else {
-                    // La lista no existe pese a que el stream ya estaba preparado.
-                    confirmed = severe || waiting
-                }
-            } else {
-                // Aún se está preparando el pool: no mostrar aviso.
-                confirmed = false
+        if !reconnectDisplay112.visible {
+            reconnectDisplay112.visible = true
+            reconnectShownAt112 = now
+            if let overlay = reconnectHosting112 {
+                canvas.addSubview(overlay, positioned: .above, relativeTo: nil)
             }
-        } else {
-            // En IPTV directo no tenemos HLS local que corrobore el atasco.
-            // No utilizar .buffering/.opening solos: algunos streams muestran
-            // vídeo mientras VLCKit mantiene esos estados.
-            confirmed = severe
         }
+        reconnectDisplay112.prolonged = now - (reconnectShownAt112 ?? now) >= 11
 
-        if confirmed {
-            reconnectRecoveredAt112 = nil
-            if reconnectSuspectedAt112 == nil { reconnectSuspectedAt112 = now }
-            // En directo, exigir un fallo duro prolongado. En HLS compartido,
-            // la antigüedad >=18 s del manifiesto aporta la segunda confirmación.
-            let threshold = usingSharedPool110 == true ? 5.0 : 12.0
-            if now - (reconnectSuspectedAt112 ?? now) >= threshold {
-                if !reconnectDisplay112.visible {
-                    reconnectDisplay112.visible = true
-                    reconnectShownAt112 = now
-                    if let overlay = reconnectHosting112 {
-                        canvas.addSubview(overlay, positioned: .above, relativeTo: nil)
-                    }
-                }
-                reconnectDisplay112.prolonged = now - (reconnectShownAt112 ?? now) >= 11
-            }
+        // El motor DVR gestiona sus propios reintentos upstream. Si el HLS local
+        // sigue cambiando, VLC es el que se ha atascado: reabrir SOLO el visor.
+        // Si la lista local ya está parada, esperar la recuperación del motor.
+        guard stalledFor >= 21.0, now - reconnectLastRetryAt113 >= 30.0 else { return }
+        if usingSharedPool110 == true {
+            guard let stream = liveSession70,
+                  let attributes = try? FileManager.default.attributesOfItem(atPath: stream.playlist.path),
+                  let modified = attributes[.modificationDate] as? Date,
+                  Date().timeIntervalSince(modified) >= 0,
+                  Date().timeIntervalSince(modified) < 13.0 else { return }
+            restartStalledViewer113(stream.local, now: now)
         } else {
-            reconnectSuspectedAt112 = nil
-            // Desaparece inmediatamente cuando vuelve el estado válido: nunca
-            // mantener una pantalla de bloqueo sobre una imagen que funciona.
-            reconnectRecoveredAt112 = nil
-            reconnectShownAt112 = nil
-            reconnectDisplay112.visible = false
-            reconnectDisplay112.prolonged = false
+            // El DVR no controla este canal; VLC es su única conexión directa.
+            restartStalledViewer113(url, now: now)
         }
         #endif
     }
@@ -640,6 +694,7 @@ final class SYNVideoHost: NSView {
         // de sintonizar la siguiente fuente y sin reabrir el canal anterior.
         if airPlay797.player != nil { stopAirPlay797(restoreVLC: false) }
         currentURL = url
+        fullscreenResolutionLabel115?.stringValue = "—" // No mostrar la calidad del canal anterior al cambiar.
         loadSerial70 += 1
         let serial = loadSerial70
         liveSession70 = nil
@@ -817,6 +872,53 @@ final class SYNVideoHost: NSView {
         return "Resolución pendiente"
     }
 
+    // Clasificación basada en la señal decodificada, no en el nombre del canal.
+    private func synFullscreenResolution115() -> (label: String, detail: String) {
+        #if canImport(VLCKit)
+        let size = player.videoSize
+        let width = Int(size.width.rounded())
+        let height = Int(size.height.rounded())
+        guard width > 0, height > 0 else { return ("—", "Esperando resolución del vídeo") }
+        let longSide = max(width, height)
+        let shortSide = min(width, height)
+        let quality: String
+        if shortSide >= 2000 || longSide >= 3500 { quality = "UHD" }
+        else if shortSide >= 1000 || longSide >= 1900 { quality = "FHD" }
+        else if shortSide >= 700 || longSide >= 1250 { quality = "HD" }
+        else { quality = "SD" }
+        return (quality, "Señal decodificada: \(width) × \(height) píxeles")
+        #else
+        return ("—", "VLCKit no está disponible")
+        #endif
+    }
+
+    private func updateFullscreenResolution115() {
+        guard let field = fullscreenResolutionLabel115 else { return }
+        let quality = synFullscreenResolution115()
+        if field.stringValue != quality.label { field.stringValue = quality.label }
+        field.toolTip = quality.detail
+    }
+
+    // Píldoras nativas del mismo HUD: tipografía clara, fondo translúcido, sin clics.
+    private func synFullscreenPill115(_ label: NSTextField, color: NSColor) -> NSView {
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.textColor = .white
+        label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 1
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let pill = NSStackView(views: [label])
+        pill.orientation = .horizontal
+        pill.alignment = .centerY
+        pill.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        pill.wantsLayer = true
+        pill.layer?.cornerRadius = 11
+        pill.layer?.backgroundColor = color.cgColor
+        pill.layer?.borderColor = NSColor.white.withAlphaComponent(0.17).cgColor
+        pill.layer?.borderWidth = 1
+        pill.translatesAutoresizingMaskIntoConstraints = false
+        return pill
+    }
+
     private func updateRecording70() {
         let active = SYNUnifiedDVR2.isRecording(url: currentURL)
         recButton70?.title = active ? "■ REC" : "● REC"
@@ -851,6 +953,7 @@ final class SYNVideoHost: NSView {
         }
         refreshProgramProgress70()
         updateRecording70()
+        updateFullscreenResolution115()
         #if canImport(VLCKit)
         let canSeek = liveSession70 != nil && (liveSession70?.bufferSeconds() ?? 0) > 10
         timeShiftSlider70?.isEnabled = canSeek
@@ -950,6 +1053,22 @@ final class SYNVideoHost: NSView {
         programme.alignment = .leading
         programme.distribution = .fill
         programme.spacing = 5
+        // Información adicional en el hueco superior derecho del panel inferior.
+        let resolutionField115 = text70("—", size: 12, weight: .semibold)
+        fullscreenResolutionLabel115 = resolutionField115
+        let profileField115 = text70("Perfil · " + activeProfileName115, size: 12, weight: .semibold)
+        profileField115.toolTip = activeProfileName115
+        fullscreenProfileLabel115 = profileField115
+        let resolutionPill115 = synFullscreenPill115(
+            resolutionField115, color: NSColor(calibratedRed: 0.14, green: 0.41, blue: 0.48, alpha: 0.68))
+        let profilePill115 = synFullscreenPill115(
+            profileField115, color: NSColor(calibratedRed: 0.34, green: 0.30, blue: 0.44, alpha: 0.64))
+        let badges115 = NSStackView(views: [resolutionPill115, profilePill115])
+        badges115.orientation = .horizontal
+        badges115.alignment = .centerY
+        badges115.spacing = 9
+        badges115.translatesAutoresizingMaskIntoConstraints = false
+        profilePill115.widthAnchor.constraint(lessThanOrEqualToConstant: 260).isActive = true
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         now.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         next.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1013,13 +1132,18 @@ final class SYNVideoHost: NSView {
         timeline.translatesAutoresizingMaskIntoConstraints = false
         controls.translatesAutoresizingMaskIntoConstraints = false
         layout.addSubview(programme)
+        layout.addSubview(badges115)
         layout.addSubview(timeline)
         layout.addSubview(controls)
         NSLayoutConstraint.activate([
             // Información y EPG siempre comienzan en X = 24 dentro del HUD.
             programme.leadingAnchor.constraint(equalTo: layout.leadingAnchor, constant: 24),
-            programme.trailingAnchor.constraint(equalTo: layout.trailingAnchor, constant: -24),
+            programme.trailingAnchor.constraint(lessThanOrEqualTo: badges115.leadingAnchor, constant: -20),
             programme.topAnchor.constraint(equalTo: layout.topAnchor, constant: 17),
+            // La fila de etiquetas aprovecha la zona libre, sin tapar la EPG.
+            badges115.trailingAnchor.constraint(equalTo: layout.trailingAnchor, constant: -24),
+            badges115.topAnchor.constraint(equalTo: layout.topAnchor, constant: 20),
+            badges115.leadingAnchor.constraint(greaterThanOrEqualTo: layout.leadingAnchor, constant: 220),
             // Barra de progreso y timeshift en su propia fila, bajo el texto.
             timeline.leadingAnchor.constraint(equalTo: layout.leadingAnchor, constant: 24),
             timeline.trailingAnchor.constraint(equalTo: layout.trailingAnchor, constant: -24),
@@ -1044,6 +1168,7 @@ final class SYNVideoHost: NSView {
             glass.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -4)
         ])
         configurePrograms70(now: programNow70, next: programNext70)
+        updateFullscreenResolution115()
         updateRecording70()
         return root
     }
@@ -1119,7 +1244,8 @@ final class SYNVideoHost: NSView {
                 }, schedule: { [weak self] id, title, start, end in
                     guard let action = self?.onScheduleGuide90 else { return }
                     try action(id, title, start, end)
-                })
+                }, playingChannelID1142: guideCurrentChannelID1142,
+                   favoriteOrderIDs1142: guideFavoriteOrderIDs1142)
         }
     }
 
@@ -1139,7 +1265,11 @@ final class SYNVideoHost: NSView {
             }, schedule: { [weak self] id, title, start, end in
                 guard let action = self?.onScheduleGuide90 else { return }
                 try action(id, title, start, end)
-            }))
+            }, playingChannelID1142: guideCurrentChannelID1142,
+               favoriteOrderIDs1142: guideFavoriteOrderIDs1142))
+        // SYN_GUIDE_1142: vista con anchura inicial completa; las
+        // restricciones existentes siguen fijando sus cuatro bordes.
+        panel.frame = content.bounds
         panel.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(panel)
         NSLayoutConstraint.activate([
@@ -1396,8 +1526,8 @@ final class SYNVideoHost: NSView {
         let dim = SYNFullscreenUniformDim621(frame: content.bounds)
         dim.autoresizingMask = [.width, .height]
         dim.wantsLayer = true
-        // SYN_622_DIM_35: tono NEGRO uniforme, 35 %, solo con controles visibles.
-        dim.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.35).cgColor
+        // SYN_FULLSCREEN_DIM_115: negro uniforme al 50 %, solo con el HUD visible.
+        dim.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.50).cgColor
         dim.alphaValue = 0
         content.addSubview(dim)
         synUniformDim621 = dim
@@ -1552,6 +1682,8 @@ final class SYNVideoHost: NSView {
         topBar = nil
         fullscreenPauseButton = nil
         channelLabel = nil
+        fullscreenResolutionLabel115 = nil
+        fullscreenProfileLabel115 = nil
         full.orderOut(nil)
         fullWindow = nil
         if nativeMinimizeRequested794 { originalWindow?.miniaturize(nil) }
@@ -1605,9 +1737,12 @@ private struct SYNVideoSurface: NSViewRepresentable {
     let host: SYNVideoHost
     let url: URL?
     let title: String
+    let profileName115: String
     let now: SYNProgram70
     let next: SYNProgram70
     let channels: [SYNGuideChannel70]
+    let currentGuideChannelID1142: String
+    let favoriteGuideOrderIDs1142: [String]
     let tune: (String) -> Void
     let refreshGuide: () -> Void
     let loadGuide: (String) async -> [SYNGuideProgramme74]
@@ -1615,6 +1750,9 @@ private struct SYNVideoSurface: NSViewRepresentable {
     func makeNSView(context: Context) -> SYNVideoHost { host }
     func updateNSView(_ view: SYNVideoHost, context: Context) {
         view.configureTitle(title)
+        view.configureProfile115(profileName115)
+        view.guideCurrentChannelID1142 = currentGuideChannelID1142
+        view.guideFavoriteOrderIDs1142 = favoriteGuideOrderIDs1142
         view.configurePrograms70(now: now, next: next)
         view.configureGuide70(channels: channels, tune: tune, refresh: refreshGuide, load: loadGuide,
             schedule: scheduleGuide)
@@ -1628,36 +1766,45 @@ private struct SYNVideoSurface: NSViewRepresentable {
 struct VLCPlayerView: View {
     let url: URL?
     let channelTitle: String
+    var profileName115: String = "SYN"
     var onPreviousChannel: (() -> Void)? = nil
     var onNextChannel: (() -> Void)? = nil
     var onOpenGuide: (() -> Void)? = nil
     var nowProgram70 = SYNProgram70(title: "", start: nil, end: nil)
     var nextProgram70 = SYNProgram70(title: "", start: nil, end: nil)
     var guideChannels70: [SYNGuideChannel70] = []
+    var currentGuideChannelID1142: String = ""
+    var favoriteGuideOrderIDs1142: [String] = []
     var tune70: (String) -> Void = { _ in }
     var refreshGuide70: () -> Void = {}
     var loadGuide74: (String) async -> [SYNGuideProgramme74] = { _ in [] }
     var scheduleGuide70: (String, String, Date, Date) throws -> Void = { _, _, _, _ in }
 
     init(url: URL?, channelTitle: String = "Televisión en directo",
+         profileName115: String = "SYN",
          onPreviousChannel: (() -> Void)? = nil,
          onNextChannel: (() -> Void)? = nil,
          onOpenGuide: (() -> Void)? = nil,
          nowProgram70: SYNProgram70 = SYNProgram70(title: "", start: nil, end: nil),
          nextProgram70: SYNProgram70 = SYNProgram70(title: "", start: nil, end: nil),
          guideChannels70: [SYNGuideChannel70] = [],
+         currentGuideChannelID1142: String = "",
+         favoriteGuideOrderIDs1142: [String] = [],
          tune70: @escaping (String) -> Void = { _ in },
          refreshGuide70: @escaping () -> Void = {},
          loadGuide74: @escaping (String) async -> [SYNGuideProgramme74] = { _ in [] },
          scheduleGuide70: @escaping (String, String, Date, Date) throws -> Void = { _, _, _, _ in }) {
         self.url = url
         self.channelTitle = channelTitle
+        self.profileName115 = profileName115
         self.onPreviousChannel = onPreviousChannel
         self.onNextChannel = onNextChannel
         self.onOpenGuide = onOpenGuide
         self.nowProgram70 = nowProgram70
         self.nextProgram70 = nextProgram70
         self.guideChannels70 = guideChannels70
+        self.currentGuideChannelID1142 = currentGuideChannelID1142
+        self.favoriteGuideOrderIDs1142 = favoriteGuideOrderIDs1142
         self.tune70 = tune70
         self.refreshGuide70 = refreshGuide70
         self.loadGuide74 = loadGuide74
@@ -1716,9 +1863,12 @@ struct VLCPlayerView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             Color.black
-            SYNVideoSurface(host: host, url: url, title: channelTitle,
+            SYNVideoSurface(host: host, url: url, title: channelTitle, profileName115: profileName115,
                             now: nowProgram70, next: nextProgram70,
-                            channels: guideChannels70, tune: tune70, refreshGuide: refreshGuide70,
+                            channels: guideChannels70,
+                            currentGuideChannelID1142: currentGuideChannelID1142,
+                            favoriteGuideOrderIDs1142: favoriteGuideOrderIDs1142,
+                            tune: tune70, refreshGuide: refreshGuide70,
                             loadGuide: loadGuide74, scheduleGuide: scheduleGuide70)
 
             if isActive {
