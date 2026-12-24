@@ -97,6 +97,31 @@ private enum SYNM3UError79: LocalizedError {
             && (!favoritesOnly || favorite(profileID: profileID, channel: ch))
         }
     }
+    // Fetch only the playlist for the global favorites browser, without replacing the active guide.
+    // SYN_GLOBAL_GUIDE_124: independent XMLTV fetch, never replaces the active profile's EPG.
+    func favoriteGuide124(_ profile: SYNM3UProfile79) async throws -> [String: [SYNM3UProgramme79]] {
+        guard !profile.guide.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [:] }
+        var data = try await Self.readData(profile.guide, limit: 45_000_000)
+        try Task.checkCancellation()
+        if data.starts(with: [0x1f, 0x8b]) { data = try Self.gunzip(data) }
+        try Task.checkCancellation()
+        return try SYNXMLTVParser79().parse(data)
+    }
+
+    func favoriteCatalogue123(_ profile: SYNM3UProfile79) async throws -> [SYNM3UChannel79] {
+        let data = try await Self.readData(profile.playlist, limit: 45_000_000)
+        let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+        return Self.parsePlaylist(text, source: profile.playlist)
+    }
+    func removeFavorite123(_ key: String) {
+        favorites.remove(key)
+        UserDefaults.standard.set(Array(favorites), forKey: favoritesKey)
+    }
+    func clearActive125() {
+        loadRevision = UUID()
+        channels = []; programmes = [:]; notice = nil; loading = false
+        category = ""; search = ""; favoritesOnly = false
+    }
     func load(_ profile: SYNM3UProfile79) async {
         loadRevision = UUID()
         let revision = loadRevision
@@ -441,19 +466,21 @@ struct SYNM3UGuide79: View {
                                 }.buttonStyle(.plain)
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(spacing: 4) {
-                                        ForEach(store.channelGuide(channel).prefix(18)) { programme in
+                                        ForEach(Array(store.channelGuide(channel).prefix(18).enumerated()), id: \.offset) { index, programme in
                                             VStack(alignment: .leading, spacing: 4) {
                                                 Text(programme.start, style: .time)
                                                     .font(.system(size: 10, weight: .medium))
                                                 Text(programme.title)
                                                     .font(.system(size: 12, weight: .semibold)).lineLimit(2)
                                             }
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(compactRows7106 == nil ? Color.white : Color.primary)
                                             .padding(7)
                                             .frame(width: CGFloat(max(130, min(330, programme.end.timeIntervalSince(programme.start) / 60 * 3))), height: 55, alignment: .leading)
-                                            .background(Color(hue: Double(channel.id.utf8.reduce(0) { ($0 + Int($1)) % 100 }) / 100,
-                                                              saturation: 0.58, brightness: 0.62),
-                                                        in: RoundedRectangle(cornerRadius: 8))
+                                            .background(compactRows7106 == nil ?
+                                                Color(hue: Double(channel.id.utf8.reduce(0) { ($0 + Int($1)) % 100 }) / 100,
+                                                      saturation: 0.58, brightness: 0.62) :
+                                                SYNEPGPastel126.fill(index, current: programme.start <= Date() && Date() < programme.end),
+                                                in: RoundedRectangle(cornerRadius: compactRows7106 == nil ? 8 : 4))
                                             .help(programme.detail)
                                             .contextMenu {
                                                 Button("Programar grabación…") {

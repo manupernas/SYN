@@ -5,6 +5,21 @@ import SwiftUI
 import VLCKit
 #endif
 
+// SYN_SCREENSHOT_FOLDER_126 — one path for all capture actions.
+enum SYNScreenshotFolder126 {
+    static let key = "syn.native.screenshotFolder126"
+    static var defaultURL: URL {
+        let fm = FileManager.default
+        return (fm.urls(for: .picturesDirectory, in: .userDomainMask).first
+            ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Pictures", isDirectory: true))
+            .appendingPathComponent("SYN Capturas", isDirectory: true)
+    }
+    static var currentURL: URL {
+        let saved = UserDefaults.standard.string(forKey: key) ?? ""
+        return saved.isEmpty ? defaultURL : URL(fileURLWithPath: saved, isDirectory: true)
+    }
+}
+
 // SYN_PLAYBACK_USER_AGENT_911: VLC y entradas directas. El pool upstream se gestiona por separado.
 // No guarda credenciales. El motor DVR autónomo tiene su propia cabecera HTTP.
 enum SYNPlaybackUserAgent911 {
@@ -968,17 +983,18 @@ final class SYNVideoHost: NSView {
         #if canImport(VLCKit)
         guard currentURL != nil else { NSSound.beep(); return }
         let fm = FileManager.default
-        let pictures = fm.urls(for: .picturesDirectory, in: .userDomainMask).first
-            ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Pictures")
-        let folder = pictures.appendingPathComponent("SYN Capturas", isDirectory: true)
+        let folder = SYNScreenshotFolder126.currentURL
         do {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss-SSS"
             let target = folder.appendingPathComponent("SYN_\(formatter.string(from: Date())).png")
             player.saveVideoSnapshot(at: target.path, withWidth: 0, andHeight: 0)
-            print("[SYN] Captura solicitada en Imágenes/SYN Capturas")
-        } catch { print("[SYN] Captura: \(error.localizedDescription)") }
+            print("[SYN] Captura solicitada en \(folder.path)")
+        } catch {
+            NSSound.beep()
+            print("[SYN] Captura: \(error.localizedDescription)")
+        }
         #endif
     }
 

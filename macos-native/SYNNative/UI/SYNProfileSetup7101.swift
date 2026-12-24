@@ -17,6 +17,7 @@ enum SYNSetupError7101: LocalizedError {
 struct SYNProfileSetup7101: View {
     private enum Page { case choose, xtream, m3u }
     let existing: XtreamProfile?
+    let existingM3U: SYNM3UProfile79?
     let onXtream: (XtreamProfile, String) async throws -> Void
     let onM3U: (SYNM3UProfile79) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -35,13 +36,17 @@ struct SYNProfileSetup7101: View {
     @State private var busy = false
     @State private var failure: String?
 
-    init(existing: XtreamProfile?,
+    init(existing: XtreamProfile?, existingM3U: SYNM3UProfile79? = nil,
          onXtream: @escaping (XtreamProfile, String) async throws -> Void,
          onM3U: @escaping (SYNM3UProfile79) -> Void) {
         self.existing = existing
+        self.existingM3U = existingM3U
         self.onXtream = onXtream
         self.onM3U = onM3U
-        _page = State(initialValue: existing == nil ? .choose : .xtream)
+        _page = State(initialValue: existingM3U != nil ? .m3u : (existing == nil ? .choose : .xtream))
+        _m3uName = State(initialValue: existingM3U?.name ?? "Mi lista")
+        _m3uURL = State(initialValue: existingM3U?.playlist ?? "")
+        _xmlURL = State(initialValue: existingM3U?.guide ?? "")
         _profileName = State(initialValue: existing?.name ?? "Mi televisión")
         _server = State(initialValue: existing?.server ?? "")
         _username = State(initialValue: existing?.username ?? "")
@@ -56,12 +61,12 @@ struct SYNProfileSetup7101: View {
             editorial
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    if page != .choose && existing == nil {
+                    if page != .choose && existing == nil && existingM3U == nil {
                         Button { page = .choose } label: {
                             Label("Volver", systemImage: "chevron.left")
                         }.buttonStyle(.plain).foregroundStyle(.secondary)
                     } else {
-                        Text(existing == nil ? "NUEVA FUENTE" : "EDITAR CONEXIÓN")
+                        Text(existing == nil && existingM3U == nil ? "NUEVA FUENTE" : "EDITAR CONEXIÓN")
                             .font(.system(size: 11, weight: .semibold)).tracking(1.3)
                             .foregroundStyle(.secondary)
                     }
@@ -126,7 +131,7 @@ struct SYNProfileSetup7101: View {
                     ][index]).frame(height: 9)
                 }
             }.clipShape(RoundedRectangle(cornerRadius: 4))
-            Text(existing == nil ? "ELIGE · CONECTA · DISFRUTA" : "TU CONEXIÓN, A TU GUSTO")
+            Text(existing == nil && existingM3U == nil ? "ELIGE · CONECTA · DISFRUTA" : "TU CONEXIÓN, A TU GUSTO")
                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.62))
                 .padding(.top, 13)
@@ -254,7 +259,7 @@ struct SYNProfileSetup7101: View {
 
     private var m3uPage: some View {
         VStack(alignment: .leading, spacing: 15) {
-            Text("Añadir lista M3U").font(.system(size: 25, weight: .semibold))
+            Text(existingM3U == nil ? "Añadir lista M3U" : "Editar lista M3U").font(.system(size: 25, weight: .semibold))
             Text("Pega la dirección de tu lista o selecciona un archivo. XMLTV es opcional.")
                 .font(.system(size: 12)).foregroundStyle(.secondary)
                 .padding(.bottom, 4)
@@ -266,22 +271,26 @@ struct SYNProfileSetup7101: View {
                 VStack(alignment: .leading, spacing: 5) {
                     inputTitle("URL de la lista")
                     TextField("https://servidor/lista.m3u", text: $m3uURL).textFieldStyle(.roundedBorder)
+                        .onChange(of: m3uURL) { _, _ in m3uFile = nil }
                     HStack {
                         Text(m3uFile?.lastPathComponent ?? "O selecciona un archivo M3U/M3U8")
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         Spacer()
-                        Button("Elegir archivo…") { m3uFile = chooseFile(["m3u", "m3u8", "txt"]) }
+                        Button("Elegir archivo…") { if let file = chooseFile(["m3u", "m3u8", "txt"]) { m3uFile = file } }
+                        if m3uFile != nil { Button("Quitar") { m3uFile = nil } }
                     }
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: 5) {
                     inputTitle("Guía XMLTV · Opcional")
                     TextField("https://servidor/guia.xml", text: $xmlURL).textFieldStyle(.roundedBorder)
+                        .onChange(of: xmlURL) { _, _ in xmlFile = nil }
                     HStack {
                         Text(xmlFile?.lastPathComponent ?? "Puedes usar un archivo XML o GZ")
                             .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         Spacer()
-                        Button("Elegir XMLTV…") { xmlFile = chooseFile(["xml", "gz"]) }
+                        Button("Elegir XMLTV…") { if let file = chooseFile(["xml", "gz"]) { xmlFile = file } }
+                        if xmlFile != nil { Button("Quitar") { xmlFile = nil } }
                     }
                 }
             }
@@ -291,7 +300,7 @@ struct SYNProfileSetup7101: View {
             HStack {
                 Button("Cancelar") { dismiss() }
                 Spacer()
-                Button("Guardar lista") { saveM3U() }
+                Button(existingM3U == nil ? "Guardar lista" : "Guardar cambios") { saveM3U() }
                     .buttonStyle(.borderedProminent).tint(teal)
                     .disabled(m3uName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                               (m3uURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && m3uFile == nil))
@@ -301,17 +310,23 @@ struct SYNProfileSetup7101: View {
 
     private func saveM3U() {
         do {
-            let id = UUID()
-            let playlist = try m3uFile.map { try SYNM3UStore79.retainLocalFile($0, for: id, ext: "m3u") }
-                ?? m3uURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            let xml = try xmlFile.map { try SYNM3UStore79.retainLocalFile($0, for: id, ext: "xmltv") }
-                ?? xmlURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            if m3uFile == nil, !["http", "https"].contains(URL(string: playlist)?.scheme?.lowercased() ?? "") {
-                throw SYNSetupError7101.invalidURL
+            let id = existingM3U?.id ?? UUID()
+            let name = m3uName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let typedPlaylist = m3uURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let typedGuide = xmlURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { throw SYNSetupError7101.invalidURL }
+            if m3uFile == nil {
+                let unchanged = existingM3U?.playlist == typedPlaylist && URL(string: typedPlaylist)?.isFileURL == true
+                guard unchanged || ["http", "https"].contains(URL(string: typedPlaylist)?.scheme?.lowercased() ?? "") else { throw SYNSetupError7101.invalidURL }
             }
-            let profile = SYNM3UProfile79(id: id, name: m3uName.trimmingCharacters(in: .whitespacesAndNewlines),
-                                         playlist: playlist, guide: xml)
-            onM3U(profile)
+            if xmlFile == nil && !typedGuide.isEmpty {
+                let unchanged = existingM3U?.guide == typedGuide && URL(string: typedGuide)?.isFileURL == true
+                guard unchanged || ["http", "https"].contains(URL(string: typedGuide)?.scheme?.lowercased() ?? "") else { throw SYNSetupError7101.invalidURL }
+            }
+            // Copy new files to fresh paths, never overwrite a file used by the existing profile before save.
+            let playlist = try m3uFile.map { try SYNM3UStore79.retainLocalFile($0, for: UUID(), ext: "m3u") } ?? typedPlaylist
+            let xml = try xmlFile.map { try SYNM3UStore79.retainLocalFile($0, for: UUID(), ext: "xmltv") } ?? typedGuide
+            onM3U(SYNM3UProfile79(id: id, name: name, playlist: playlist, guide: xml))
             dismiss()
         } catch { failure = error.localizedDescription }
     }

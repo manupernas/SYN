@@ -3,7 +3,64 @@ import AppKit
 import CryptoKit
 import Security
 
+// SYN_GLOBAL_FAVORITES_123: provider-qualified identifiers; URLs stay in memory only.
+private struct SYNGlobalFavorite123: Identifiable {
+    enum Source { case xtream(XtreamProfile, LiveStream), m3u(SYNM3UProfile79, SYNM3UChannel79) }
+    let id: String
+    let profileName: String
+    let channelName: String
+    let logo: String
+    let source: Source?
+}
+
+// SYN_GLOBAL_GUIDE_124: provider-scoped program data; no URLs or credentials persisted.
+private struct SYNGlobalProgram124 {
+    let title: String
+    let start: Date
+    let end: Date
+    let xtream: EPGEntry?
+    let detail: String
+}
+
+// SYN_PROFILE_MANAGER_125 — One avatar chooser for both source types.
+private enum SYNManagedProfile125: Identifiable {
+    case xtream(XtreamProfile)
+    case m3u(SYNM3UProfile79)
+    var id: String {
+        switch self { case .xtream(let p): return "x|" + p.id.uuidString; case .m3u(let p): return "m|" + p.id.uuidString }
+    }
+    var name: String {
+        switch self { case .xtream(let p): return p.name; case .m3u(let p): return p.name }
+    }
+    var kind: String {
+        switch self { case .xtream: return "XTREAM"; case .m3u: return "M3U" }
+    }
+    var tint: Color {
+        switch self { case .xtream: return .orange; case .m3u: return .teal }
+    }
+}
+
 struct ContentView: View {
+    @AppStorage("syn.native.screenshotFolder126") private var synScreenshotPath126 = ""
+    @State private var synScreenshotError126: String?
+    @State private var synManagerEdit125: SYNManagedProfile125?
+    @State private var synManagerDelete125: SYNManagedProfile125?
+
+    @State private var synGlobalGuideEntries124: [String: [SYNGlobalProgram124]] = [:]
+    @State private var synGlobalGuideFailures124: Set<String> = []
+    @State private var synGlobalGuideLoading124 = false
+    @State private var synGlobalGuideRevision124 = UUID()
+    @State private var synGlobalGuideRefresh124 = 0
+    @State private var synGlobalGuideShift124 = 0
+    @State private var synGlobalGuideFocus124 = 0
+
+    @State private var synGlobalRows123: [String: SYNGlobalFavorite123] = [:]
+    @State private var synGlobalOrder123: [String] = UserDefaults.standard.stringArray(forKey: "syn.native.globalFavorites.order123") ?? []
+    @State private var synGlobalSelected123: String? = nil
+    @State private var synGlobalRefresh123 = 0
+    @State private var synGlobalLoading123 = false
+    @State private var synGlobalLoadToken123 = UUID()
+
     // SYN_M3U_XMLTV_79: perfiles M3U independientes de Xtream.
     @StateObject private var profiles = ProfileStore()
     @StateObject private var synM3UStore79 = SYNM3UStore79()
@@ -91,6 +148,7 @@ struct ContentView: View {
             onPlay: synHomePlay119,
             onTV: { state.section = .tv },
             onGuide: { state.section = .epg },
+            onSchedule: synScheduleHome125,
             onMovie: { movie in
                 guard synM3UProfile79 == nil, state.client != nil else { return }
                 state.section = .movies
@@ -119,6 +177,22 @@ struct ContentView: View {
                     .padding(7)
                 }
             }
+    }
+
+    private func synScheduleHome125(_ id: String, _ programme: SYNHomeProgram119) {
+        guard programme.end > Date(), programme.end > programme.start else { return }
+        if synM3UProfile79 != nil {
+            guard let channel = synM3UStore79.channels.first(where: { $0.id == id }) else { return }
+            synEPGPending90 = SYNEPGMarginRequest90(url: channel.stream, channel: channel.name,
+                title: programme.title, start: programme.start, end: programme.end)
+        } else {
+            guard let channel = state.channels.first(where: { $0.id == id }), let client = state.client else { return }
+            do {
+                let url = try client.liveURL(channel)
+                synEPGPending90 = SYNEPGMarginRequest90(url: url, channel: channel.name,
+                    title: programme.title, start: programme.start, end: programme.end)
+            } catch { state.error = "No se pudo preparar la grabación: \(error.localizedDescription)" }
+        }
     }
 
     private func synHomePlay119(_ id: String) {
@@ -375,7 +449,9 @@ struct ContentView: View {
                     }
                     HStack(spacing: 0) {
                     if synRecording94.file == nil && state.section != .home && state.section != .dvr && state.section != .movies && state.section != .series && state.section != .epg {
-                        if let playlist = synM3UProfile79 {
+                        if state.section == .favorites {
+                            synGlobalFavorites123.frame(width: 290)
+                        } else if let playlist = synM3UProfile79 {
                             SYNM3UChannelList79(store: synM3UStore79, profile: playlist, onTune: synM3UTune79)
                                 // AsyncImage M3U vuelve a consultar sus URLs conocidas.
                                 .id(synLogoReloadRevision96)
@@ -580,7 +656,7 @@ struct ContentView: View {
                     .padding(.bottom, 32)
 
                 VStack(spacing: 10) {
-                    synSettingsNav7102("Fuentes", detail: "Perfiles y listas", icon: "square.stack.3d.up.fill", index: 0)
+                    synSettingsNav7102("Gestión de perfiles", detail: "Perfiles y listas", icon: "person.2.crop.square.stack.fill", index: 0)
                     synSettingsNav7102("Guía y DVR", detail: "Programas y archivos", icon: "calendar.badge.clock", index: 1)
                     synSettingsNav7102("Reproductor", detail: "Ajusta el directo", icon: "play.square.stack.fill", index: 2)
                     synSettingsNav7102("Apariencia", detail: "Hazlo tuyo", icon: "paintpalette.fill", index: 3)
@@ -665,6 +741,39 @@ struct ContentView: View {
         }
         .frame(width: 960, height: 675)
         .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
+        .alert("Carpeta de capturas", isPresented: Binding(
+            get: { synScreenshotError126 != nil }, set: { if !$0 { synScreenshotError126 = nil } }
+        )) {
+            Button("Entendido", role: .cancel) { synScreenshotError126 = nil }
+        } message: { Text(synScreenshotError126 ?? "") }
+        .sheet(item: $synManagerEdit125) { item in
+            switch item {
+            case .xtream(let profile):
+                SYNProfileSetup7101(existing: profile, onXtream: { updated, password in
+                    try await synSaveXtream7101(updated, password)
+                    synGlobalRefresh123 += 1
+                }, onM3U: synSaveM3U7101)
+            case .m3u(let profile):
+                SYNProfileSetup7101(existing: nil, existingM3U: profile, onXtream: synSaveXtream7101,
+                    onM3U: { updated in
+                        synM3UStore79.save(updated)
+                        synGlobalRefresh123 += 1
+                        if synActiveM3UID79 == updated.id.uuidString {
+                            synM3UPlaying79 = nil
+                            Task { await synM3UStore79.load(updated) }
+                        }
+                    })
+            }
+        }
+        .confirmationDialog("Eliminar perfil", isPresented: Binding(
+            get: { synManagerDelete125 != nil },
+            set: { if !$0 { synManagerDelete125 = nil } }
+        ), titleVisibility: .visible, presenting: synManagerDelete125) { item in
+            Button("Eliminar \(item.name)", role: .destructive) { synDeleteManaged125(item) }
+            Button("Cancelar", role: .cancel) { synManagerDelete125 = nil }
+        } message: { item in
+            Text("Se eliminará el perfil «\(item.name)» y sus favoritos. Las grabaciones y las de otros perfiles no se borrarán.")
+        }
         .alert("Renombrar perfil", isPresented: Binding(
             get: { synRenameProfile799 != nil },
             set: { if !$0 { synRenameProfile799 = nil } }
@@ -820,97 +929,135 @@ struct ContentView: View {
         .opacity(enabled ? 1 : 0.5)
     }
 
+    private var synManagedProfiles125: [SYNManagedProfile125] {
+        profiles.profiles.map { .xtream($0) } + synM3UStore79.profiles.map { .m3u($0) }
+    }
+
+    private var synActiveManagedID125: String? {
+        if let m3u = synM3UProfile79 { return "m|" + m3u.id.uuidString }
+        if let xtream = state.selectedProfile { return "x|" + xtream.id.uuidString }
+        return nil
+    }
+
+    private func synActivateManaged125(_ item: SYNManagedProfile125) {
+        guard synActiveManagedID125 != item.id else { return }
+        switch item {
+        case .xtream(let profile):
+            synActiveM3UID79 = ""
+            synM3UPlaying79 = nil
+            lastProfileID = profile.id.uuidString
+            state.select(profile)
+        case .m3u(let profile):
+            synM3USelect79(profile)
+        }
+    }
+
+    private func synDeleteManaged125(_ item: SYNManagedProfile125) {
+        let wasActive = synActiveManagedID125 == item.id
+        // Only remove this provider's saved keys; preserve the relative order of every other favorite.
+        let prefix: String
+        switch item {
+        case .xtream(let p): prefix = "x|" + p.id.uuidString + ":"
+        case .m3u(let p): prefix = "m|" + p.id.uuidString + "|"
+        }
+        for key in synGlobalKeys123.filter({ $0.hasPrefix(prefix) }) { synRemoveGlobal123(key) }
+        switch item {
+        case .xtream(let profile):
+            profiles.delete(profile.id)
+            if state.selectedProfile?.id == profile.id {
+                state.clearProfile125()
+                lastProfileID = ""
+            }
+        case .m3u(let profile):
+            synM3UStore79.remove(profile.id)
+            if wasActive {
+                synActiveM3UID79 = ""
+                synM3UPlaying79 = nil
+                synM3UStore79.clearActive125()
+            }
+        }
+        if wasActive {
+            // Explicitly select a remaining source even if the hidden Xtream state was already selected.
+            if let profile = profiles.profiles.first {
+                synActiveM3UID79 = ""
+                synM3UPlaying79 = nil
+                lastProfileID = profile.id.uuidString
+                state.select(profile)
+            } else if let playlist = synM3UStore79.profiles.first {
+                state.clearProfile125()
+                synM3USelect79(playlist)
+            } else {
+                synActiveM3UID79 = ""
+                synM3UPlaying79 = nil
+                lastProfileID = ""
+                state.clearProfile125()
+            }
+        }
+        synManagerDelete125 = nil
+        synGlobalRefresh123 += 1
+    }
+
+    private func synManagedCard125(_ item: SYNManagedProfile125) -> some View {
+        let active = synActiveManagedID125 == item.id
+        return VStack(spacing: 10) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.22)) { synActivateManaged125(item) }
+            } label: {
+                VStack(spacing: 8) {
+                    ZStack(alignment: .bottomTrailing) {
+                        SYNProfileAvatar78(name: item.name, size: active ? 88 : 62)
+                        if active {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(.white, item.tint)
+                                .background(.white, in: Circle())
+                        }
+                    }
+                    Text(item.name).font(.system(size: active ? 15 : 12, weight: .semibold))
+                        .lineLimit(2).multilineTextAlignment(.center)
+                    Text(item.kind).font(.system(size: 10, weight: .bold)).tracking(1)
+                        .foregroundStyle(item.tint)
+                    Text(active ? "EN USO" : "Seleccionar")
+                        .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+            if active {
+                HStack(spacing: 8) {
+                    Button { synManagerEdit125 = item } label: {
+                        Label("Editar", systemImage: "pencil")
+                    }.buttonStyle(.borderedProminent).tint(item.tint)
+                    Button(role: .destructive) { synManagerDelete125 = item } label: {
+                        Label("Borrar", systemImage: "trash").foregroundStyle(.red)
+                    }.buttonStyle(.bordered).help("Eliminar perfil")
+                }.controlSize(.small)
+            }
+        }
+        .padding(12)
+        .frame(width: active ? 190 : 130, height: active ? 218 : 174)
+        .background(item.tint.opacity(active ? 0.12 : 0.035), in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(item.tint.opacity(active ? 0.65 : 0.15), lineWidth: active ? 2 : 1))
+    }
+
     private var synSettingsProfile58: some View {
         VStack(alignment: .leading, spacing: 18) {
-            synSettingsHeading7102("Tus fuentes", subtitle: "Cambia de perfil o edita una conexión en un toque.", icon: "square.stack.3d.up.fill")
-            synSettingsAction7102("Añadir fuente", subtitle: "Xtream o lista M3U · configuración guiada", icon: "plus.circle.fill", tint: .orange) {
+            synSettingsHeading7102("Gestión de perfiles", subtitle: "Selecciona tu fuente. Edita o elimina el perfil activo.", icon: "person.crop.circle.badge.checkmark")
+            if synManagedProfiles125.isEmpty {
+                ContentUnavailableView("Sin perfiles", systemImage: "person.crop.circle.badge.plus", description: Text("Añade una fuente Xtream o una lista M3U."))
+                    .frame(maxWidth: .infinity, minHeight: 160)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 10)], alignment: .center, spacing: 12) {
+                    ForEach(synManagedProfiles125) { item in
+                        synManagedCard125(item)
+                            .frame(maxWidth: .infinity, minHeight: 222)
+                    }
+                }
+            }
+            synSettingsAction7102("Añadir perfil", subtitle: "Xtream o lista M3U · configuración guiada", icon: "plus.circle.fill", tint: .orange) {
                 synSettingsVisible58 = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { synProfileTypePicker79 = true }
             }
-            synSettingsBlock78("Xtream Codes", caption: "Tus claves permanecen protegidas en el Llavero del Mac.") {
-                if profiles.profiles.isEmpty {
-                    Label("Aún no tienes perfiles Xtream.", systemImage: "sparkles")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(profiles.profiles) { profile in
-                    VStack(alignment: .leading, spacing: 11) {
-                        HStack(spacing: 10) {
-                            SYNProfileAvatar78(name: profile.name, size: 40)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(profile.name).font(.system(size: 14, weight: .semibold))
-                                Text("Xtream").font(.system(size: 11)).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if profile.id == state.selectedProfile?.id && synM3UProfile79 == nil {
-                                Label("En uso", systemImage: "checkmark.circle.fill")
-                                    .font(.system(size: 11, weight: .medium)).foregroundStyle(.green)
-                            } else {
-                                Button("Usar") {
-                                    synActiveM3UID79 = ""
-                                    lastProfileID = profile.id.uuidString
-                                    state.select(profile)
-                                }
-                                .buttonStyle(.bordered)
-                            }
-                        }
-                        HStack(spacing: 9) {
-                            Button {
-                                synSettingsVisible58 = false
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { synEditingXtream7101 = profile }
-                            } label: { Label("Editar conexión", systemImage: "slider.horizontal.3") }
-                                .buttonStyle(.borderedProminent).tint(.orange)
-                            Button {
-                                synRenameText799 = profile.name
-                                synRenameProfile799 = profile
-                            } label: { Label("Nombre", systemImage: "pencil") }
-                                .buttonStyle(.bordered)
-                            Spacer()
-                            Button(role: .destructive) { synProfileToDelete581 = profile } label: {
-                                Image(systemName: "trash").foregroundStyle(.red)
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(profiles.profiles.count <= 1)
-                            .help("Eliminar este perfil")
-                        }
-                        .controlSize(.small)
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 15))
-                }
-            }
-            synSettingsBlock78("Listas M3U", caption: "También puedes asociar programación XMLTV.") {
-                if synM3UStore79.profiles.isEmpty {
-                    Text("Todavía no tienes listas M3U.").foregroundStyle(.secondary)
-                }
-                ForEach(synM3UStore79.profiles) { playlist in
-                    HStack(spacing: 10) {
-                        Image(systemName: "list.bullet.rectangle.portrait.fill")
-                            .foregroundStyle(.teal)
-                            .frame(width: 34, height: 36)
-                            .background(Color.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(playlist.name).font(.system(size: 14, weight: .semibold))
-                            Text(playlist.guide.isEmpty ? "Sin guía vinculada" : "Guía XMLTV activa")
-                                .font(.system(size: 11)).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if synActiveM3UID79 != playlist.id.uuidString {
-                            Button("Usar") { synM3USelect79(playlist) }.buttonStyle(.bordered)
-                        } else {
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                        }
-                        Button { synM3UEditGuide79 = playlist } label: {
-                            Image(systemName: "calendar.badge.plus")
-                        }.buttonStyle(.borderless).help("Editar guía XMLTV")
-                        Button(role: .destructive) { synM3UDeleteID79 = playlist.id } label: {
-                            Image(systemName: "trash").foregroundStyle(.red)
-                        }.buttonStyle(.borderless).help("Eliminar lista")
-                    }
-                    .padding(10)
-                    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 14))
-                }
-            }
+            Text("Las contraseñas Xtream permanecen en el Llavero del Mac. Editar un perfil conserva su identificador y favoritos guardados.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -936,14 +1083,42 @@ struct ContentView: View {
                 synSettingsAction7102("Carpeta de grabaciones", subtitle: synDVR53.folder.lastPathComponent, icon: "record.circle", tint: .red) {
                     synChooseDVRFolder75()
                 }
-                synSettingsAction7102("Abrir capturas", subtitle: "Tus imágenes guardadas por SYN", icon: "camera.on.rectangle", tint: .teal) {
-                    let folder = FileManager.default.homeDirectoryForCurrentUser
-                        .appendingPathComponent("Pictures/SYN Capturas", isDirectory: true)
-                    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                    NSWorkspace.shared.open(folder)
+                synSettingsAction7102("Carpeta de capturas", subtitle: synScreenshotPath126.isEmpty ? SYNScreenshotFolder126.defaultURL.path : synScreenshotPath126, icon: "folder.badge.gearshape", tint: .teal) {
+                    synChooseScreenshotFolder126()
+                }
+                synSettingsAction7102("Abrir capturas", subtitle: "Abrir el destino actual en Finder", icon: "camera.on.rectangle", tint: .teal) {
+                    do {
+                        let folder = SYNScreenshotFolder126.currentURL
+                        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                        if !NSWorkspace.shared.open(folder) { synScreenshotError126 = "No se pudo abrir la carpeta de capturas." }
+                    } catch { synScreenshotError126 = error.localizedDescription }
+                }
+                if !synScreenshotPath126.isEmpty {
+                    Button("Restaurar carpeta de capturas por defecto") { synScreenshotPath126 = "" }
+                        .buttonStyle(.borderless).font(.caption)
                 }
             }
         }
+    }
+
+    private func synChooseScreenshotFolder126() {
+        let chooser = NSOpenPanel()
+        chooser.title = "Carpeta de capturas SYN"
+        chooser.prompt = "Usar esta carpeta"
+        chooser.canChooseDirectories = true
+        chooser.canChooseFiles = false
+        chooser.canCreateDirectories = true
+        chooser.allowsMultipleSelection = false
+        chooser.directoryURL = SYNScreenshotFolder126.currentURL
+        guard chooser.runModal() == .OK, let folder = chooser.url else { return }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            guard FileManager.default.isWritableFile(atPath: folder.path) else {
+                synScreenshotError126 = "No tienes permiso para escribir en esa carpeta."
+                return
+            }
+            synScreenshotPath126 = folder.path
+        } catch { synScreenshotError126 = error.localizedDescription }
     }
 
     private func synVLCButton7102(_ title: String, milliseconds: Int) -> some View {
@@ -1303,6 +1478,453 @@ struct ContentView: View {
         }
         .foregroundStyle(colors.foreground)
         .background(.ultraThinMaterial)
+    }
+
+    // Existing favorite keys are the source of truth; the new global order is separate.
+    private var synGlobalKeys123: [String] {
+        let x = Set(state.favorites.map { "x|" + $0 })
+        let m = Set(synM3UStore79.favorites.map { "m|" + $0 })
+        let all = x.union(m)
+        var seen = Set<String>()
+        return (synGlobalOrder123 + state.favoriteOrder114.map { "x|" + $0 } + all.sorted())
+            .filter { all.contains($0) && seen.insert($0).inserted }
+    }
+
+    private var synGlobalTask123: String {
+        // Profile metadata changes invalidate the cache; never persist credentials here.
+        let xt = profiles.profiles.map { $0.id.uuidString + ":" + $0.name }.joined(separator: "|")
+        let m = synM3UStore79.profiles.map { $0.id.uuidString + ":" + $0.name }.joined(separator: "|")
+        let keys = state.favorites.sorted().joined(separator: "|") + "#" + synM3UStore79.favorites.sorted().joined(separator: "|")
+        return keys + "#" + xt + "#" + m + "#" + String(synGlobalRefresh123)
+    }
+
+    private func synGlobalPlaceholder123(_ key: String) -> SYNGlobalFavorite123 {
+        let raw = String(key.dropFirst(2))
+        let isM3U = key.hasPrefix("m|")
+        let parts = raw.split(separator: isM3U ? "|" : ":", maxSplits: 1).map(String.init)
+        let pid = parts.first ?? ""
+        let channel = parts.count > 1 ? parts[1] : raw
+        let name = isM3U ? synM3UStore79.profiles.first { $0.id.uuidString == pid }?.name
+            : profiles.profiles.first { $0.id.uuidString == pid }?.name
+        return SYNGlobalFavorite123(id: key, profileName: name ?? "Perfil no disponible",
+            channelName: "Canal " + channel, logo: "", source: nil)
+    }
+
+    private var synGlobalFiltered123: [SYNGlobalFavorite123] {
+        let search = state.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return synGlobalKeys123.map { synGlobalRows123[$0] ?? synGlobalPlaceholder123($0) }
+            .filter { search.isEmpty || $0.channelName.localizedCaseInsensitiveContains(search) }
+    }
+
+    @MainActor private func synLoadGlobal123() async {
+        let token = UUID()
+        synGlobalLoadToken123 = token
+        synGlobalLoading123 = true
+        defer { if synGlobalLoadToken123 == token { synGlobalLoading123 = false } }
+        let keys = Set(synGlobalKeys123)
+        // Disable stale streams while refreshing. Preserve the display metadata.
+        synGlobalRows123 = synGlobalRows123.filter { keys.contains($0.key) }.mapValues {
+            SYNGlobalFavorite123(id: $0.id, profileName: $0.profileName, channelName: $0.channelName, logo: $0.logo, source: nil)
+        }
+        for profile in profiles.profiles {
+            guard !Task.isCancelled, synGlobalLoadToken123 == token else { return }
+            let prefix = "x|" + profile.id.uuidString + ":"
+            guard keys.contains(where: { $0.hasPrefix(prefix) }),
+                  let password = CredentialVault.password(id: profile.id) else { continue }
+            let client = XtreamClient(profile: profile, password: password)
+            guard let channels = try? await client.liveStreams() else { continue }
+            guard !Task.isCancelled, synGlobalLoadToken123 == token else { return }
+            for ch in channels {
+                let key = prefix + ch.id
+                guard keys.contains(key) else { continue }
+                synGlobalRows123[key] = SYNGlobalFavorite123(id: key, profileName: profile.name,
+                    channelName: ch.name, logo: ch.streamIcon ?? "", source: .xtream(profile, ch))
+            }
+        }
+        for profile in synM3UStore79.profiles {
+            guard !Task.isCancelled, synGlobalLoadToken123 == token else { return }
+            let prefix = "m|" + profile.id.uuidString + "|"
+            guard keys.contains(where: { $0.hasPrefix(prefix) }) else { continue }
+            guard let channels = try? await synM3UStore79.favoriteCatalogue123(profile) else { continue }
+            guard !Task.isCancelled, synGlobalLoadToken123 == token else { return }
+            for ch in channels {
+                let key = prefix + ch.id
+                guard keys.contains(key) else { continue }
+                synGlobalRows123[key] = SYNGlobalFavorite123(id: key, profileName: profile.name,
+                    channelName: ch.name, logo: ch.logo ?? "", source: .m3u(profile, ch))
+            }
+        }
+    }
+
+    private func synSaveGlobalOrder123(_ order: [String]) {
+        synGlobalOrder123 = order
+        UserDefaults.standard.set(order, forKey: "syn.native.globalFavorites.order123")
+    }
+
+    private func synMoveGlobal123(_ source: String, to destination: String) -> Bool {
+        guard state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              source != destination else { return false }
+        var order = synGlobalKeys123
+        guard let from = order.firstIndex(of: source), let to = order.firstIndex(of: destination) else { return false }
+        order.remove(at: from)
+        order.insert(source, at: to)
+        synSaveGlobalOrder123(order)
+        return true
+    }
+
+    private func synRemoveGlobal123(_ key: String) {
+        if key.hasPrefix("x|") { state.removeFavorite123(String(key.dropFirst(2))) }
+        else if key.hasPrefix("m|") { synM3UStore79.removeFavorite123(String(key.dropFirst(2))) }
+        synGlobalRows123.removeValue(forKey: key)
+        synSaveGlobalOrder123(synGlobalKeys123)
+    }
+
+    private func synTuneGlobal123(_ item: SYNGlobalFavorite123) {
+        guard let source = item.source else { return }
+        synGlobalSelected123 = item.id
+        switch source {
+        case .xtream(let profile, let channel):
+            guard let latest = profiles.profiles.first(where: { $0.id == profile.id }) else { return }
+            let changed = synM3UProfile79 != nil || state.selectedProfile?.id != latest.id
+            synActiveM3UID79 = ""
+            synM3UPlaying79 = nil
+            lastProfileID = latest.id.uuidString
+            if changed { state.select(latest, destination: .favorites) }
+            synSelectedChannel75 = channel.id
+            state.tune(channel)
+        case .m3u(let profile, let channel):
+            guard let latest = synM3UStore79.profiles.first(where: { $0.id == profile.id }) else { return }
+            synActiveM3UID79 = latest.id.uuidString
+            state.section = .favorites
+            synM3UTune79(channel)
+        }
+    }
+
+    private var synGlobalFavorites123: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Favoritos").font(.system(size: 22, weight: .semibold))
+                    Spacer()
+                    if synGlobalLoading123 { ProgressView().controlSize(.small) }
+                    Button { synGlobalRefresh123 += 1 } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.plain).help("Actualizar favoritos")
+                }
+                Text("\(synGlobalKeys123.count) canales")
+                    .font(.caption).foregroundStyle(colors.muted)
+                TextField("Buscar", text: $state.query).textFieldStyle(.roundedBorder)
+            }.padding(16)
+            Divider().opacity(0.3)
+            if synGlobalKeys123.isEmpty {
+                ContentUnavailableView("Sin favoritos", systemImage: "heart", description: Text("Añade canales desde cualquier perfil."))
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(synGlobalFiltered123) { item in
+                            synGlobalRow123(item)
+                                .dropDestination(for: String.self) { items, _ in
+                                    guard let source = items.first else { return false }
+                                    return synMoveGlobal123(source, to: item.id)
+                                }
+                        }
+                    }.padding(6)
+                }
+            }
+        }
+        .foregroundStyle(colors.foreground)
+        .task(id: synGlobalTask123) { await synLoadGlobal123() }
+    }
+
+    private func synGlobalRow123(_ item: SYNGlobalFavorite123) -> some View {
+        let custom = item.id.hasPrefix("x|") ? (synLogoOverrides[String(item.id.dropFirst(2))] ?? "") : ""
+        return HStack(spacing: 6) {
+            HStack(spacing: 8) {
+                SYNChannelArtworkPill(name: item.channelName, source: custom.isEmpty ? item.logo : custom,
+                    fallbackSource: custom.isEmpty ? "" : item.logo)
+                    .frame(width: 106, height: 43)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(synCleanChannelName(item.channelName)).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    if item.source == nil {
+                        Text(synGlobalLoading123 ? "Consultando…" : "No disponible")
+                            .font(.system(size: 9)).foregroundStyle(Color.orange).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+            .gesture(TapGesture(count: 2).exclusively(before: TapGesture(count: 1)).onEnded { value in
+                switch value {
+                case .first: synTuneGlobal123(item)
+                case .second: synGlobalSelected123 = item.id
+                }
+            })
+            .help("Un clic selecciona · Doble clic reproduce")
+            Button { synRemoveGlobal123(item.id) } label: { Image(systemName: "heart.fill").foregroundStyle(colors.accent) }
+                .buttonStyle(.plain).help("Quitar de favoritos")
+            if state.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Image(systemName: "line.3.horizontal").font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(colors.muted).frame(width: 26, height: 27)
+                    .contentShape(Rectangle()).draggable(item.id).help("Reordenar")
+            }
+        }
+        .padding(6)
+        .background(synGlobalSelected123 == item.id ? colors.accent.opacity(0.18) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    // The EPG uses the full global order, deliberately not the sidebar search filter.
+    private var synGlobalGuideRows124: [SYNGlobalFavorite123] {
+        synGlobalKeys123.map { synGlobalRows123[$0] ?? synGlobalPlaceholder123($0) }
+    }
+
+    private var synGlobalGuideTask124: String {
+        let resolved = synGlobalGuideRows124.filter { $0.source != nil }.map(\.id).sorted().joined(separator: ";")
+        return synGlobalTask123 + "#" + resolved + "#" + String(synGlobalLoading123) + "#" + String(synGlobalGuideRefresh124)
+    }
+
+    @MainActor private func synLoadGlobalGuide124() async {
+        // Catalogues arrive progressively. Wait for their existing load, avoiding duplicate EPG calls.
+        guard !synGlobalLoading123, !Task.isCancelled else { return }
+        let token = UUID()
+        synGlobalGuideRevision124 = token
+        synGlobalGuideLoading124 = true
+        synGlobalGuideEntries124 = [:]
+        synGlobalGuideFailures124 = []
+        defer { if synGlobalGuideRevision124 == token { synGlobalGuideLoading124 = false } }
+        let rows = synGlobalGuideRows124
+        var requests: [(String, XtreamClient, String)] = []
+        var playlists: [UUID: SYNM3UProfile79] = [:]
+        var m3uRows: [UUID: [(String, SYNM3UChannel79)]] = [:]
+        for row in rows {
+            guard let source = row.source else { continue }
+            switch source {
+            case .xtream(let profile, let channel):
+                guard let password = CredentialVault.password(id: profile.id) else {
+                    synGlobalGuideFailures124.insert(row.id); continue
+                }
+                requests.append((row.id, XtreamClient(profile: profile, password: password), channel.id))
+            case .m3u(let profile, let channel):
+                playlists[profile.id] = profile
+                m3uRows[profile.id, default: []].append((row.id, channel))
+            }
+        }
+        // Fetch Xtream in small batches; IDs are qualified by source even if streams share numbers.
+        for start in stride(from: 0, to: requests.count, by: 6) {
+            guard !Task.isCancelled, synGlobalGuideRevision124 == token else { return }
+            let batch = Array(requests[start..<min(start + 6, requests.count)])
+            let result = await withTaskGroup(of: (String, [EPGEntry]?).self, returning: [(String, [EPGEntry]?)].self) { group in
+                for (key, client, channelID) in batch {
+                    group.addTask {
+                        if Task.isCancelled { return (key, nil) }
+                        let full = try? await client.epgFull(streamID: channelID)
+                        if let full, full.count > 2 { return (key, full) }
+                        if let compact = try? await client.epg(streamID: channelID, limit: 96), !compact.isEmpty { return (key, compact) }
+                        return (key, full)
+                    }
+                }
+                var items: [(String, [EPGEntry]?)] = []
+                for await item in group { items.append(item) }
+                return items
+            }
+            guard !Task.isCancelled, synGlobalGuideRevision124 == token else { return }
+            for (key, raw) in result {
+                guard let raw else { synGlobalGuideFailures124.insert(key); continue }
+                synGlobalGuideEntries124[key] = raw.compactMap { item in
+                    guard let from = synEPGDate(item.start, timestamp: item.startTimestamp),
+                          let to = synEPGDate(item.end, timestamp: item.stopTimestamp), to > from else { return nil }
+                    return SYNGlobalProgram124(title: item.titleText, start: from, end: to, xtream: item, detail: "")
+                }.sorted { $0.start < $1.start }
+            }
+        }
+        // XMLTV is downloaded and parsed once per M3U profile, not once per favorite.
+        for profile in playlists.values {
+            guard !Task.isCancelled, synGlobalGuideRevision124 == token else { return }
+            let group = m3uRows[profile.id] ?? []
+            do {
+                let guide = try await synM3UStore79.favoriteGuide124(profile)
+                guard !Task.isCancelled, synGlobalGuideRevision124 == token else { return }
+                for (key, channel) in group {
+                    let byID = SYNM3UStore79.normalized(channel.tvgID)
+                    let byName = SYNM3UStore79.normalized(channel.name)
+                    let programmes = guide[byID] ?? guide[byName] ?? []
+                    synGlobalGuideEntries124[key] = programmes.filter { $0.end > $0.start }.map {
+                        SYNGlobalProgram124(title: $0.title, start: $0.start, end: $0.end, xtream: nil, detail: $0.detail)
+                    }.sorted { $0.start < $1.start }
+                }
+            } catch {
+                guard !Task.isCancelled, synGlobalGuideRevision124 == token else { return }
+                for (key, _) in group { synGlobalGuideFailures124.insert(key) }
+            }
+        }
+    }
+
+    private func synScheduleGlobal124(_ row: SYNGlobalFavorite123, _ program: SYNGlobalProgram124) {
+        guard let source = row.source, program.end > Date() else { return }
+        do {
+            let url: URL
+            switch source {
+            case .xtream(let profile, let channel):
+                guard let password = CredentialVault.password(id: profile.id) else { return }
+                url = try XtreamClient(profile: profile, password: password).liveURL(channel)
+            case .m3u(_, let channel): url = channel.stream
+            }
+            synEPGPending90 = SYNEPGMarginRequest90(url: url, channel: row.channelName,
+                title: program.title, start: program.start, end: program.end)
+        } catch { synDVR54Message = "No se pudo preparar la grabación: \(error.localizedDescription)" }
+    }
+
+    private func synGlobalGuideLabel124(_ row: SYNGlobalFavorite123) -> some View {
+        let custom = row.id.hasPrefix("x|") ? (synLogoOverrides[String(row.id.dropFirst(2))] ?? "") : ""
+        return Button { synTuneGlobal123(row) } label: {
+            HStack(spacing: 6) {
+                SYNChannelArtworkPill(name: row.channelName, source: custom.isEmpty ? row.logo : custom,
+                    fallbackSource: custom.isEmpty ? "" : row.logo)
+                    .frame(width: 106, height: 43)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(synCleanChannelName(row.channelName)).font(.system(size: 10, weight: .medium)).lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(width: 200, height: SYNResponsiveSplit7106.rowHeight, alignment: .leading)
+            .background(colors.surface.opacity(0.38), in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(row.source == nil)
+        .help(row.channelName)
+    }
+
+    @ViewBuilder private func synGlobalGuideCard124(_ program: SYNGlobalProgram124, index: Int, row: SYNGlobalFavorite123, start: Date) -> some View {
+        let from = max(0, CGFloat(program.start.timeIntervalSince(start) / 60 * 5))
+        let end = min(14550, CGFloat(program.end.timeIntervalSince(start) / 60 * 5))
+        let width = end - from
+        if width > 3 {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(program.start, format: .dateTime.hour().minute()).font(.system(size: 9)).lineLimit(1)
+                if width >= 70 { Text(program.title).font(.system(size: 11, weight: .semibold)).lineLimit(2) }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Color.primary)
+            .padding(7)
+            .frame(width: max(1, width - 3), height: SYNResponsiveSplit7106.rowHeight - 2, alignment: .leading)
+            .clipped()
+            .background(SYNEPGPastel126.fill(index, current: program.start <= Date() && Date() < program.end),
+                        in: RoundedRectangle(cornerRadius: 4))
+            .help(program.title + (program.detail.isEmpty ? "" : "\n" + program.detail))
+            .contextMenu {
+                Button("Programar grabación…") { synScheduleGlobal124(row, program) }
+                    .disabled(program.end <= Date() || row.source == nil)
+                if let item = program.xtream {
+                    Button("Información del programa", systemImage: "info.circle") {
+                        synEPGInfoRequest115 = SYNEPGInfoRequest115(item: item, start: program.start, end: program.end)
+                    }
+                }
+            }
+            .offset(x: from)
+        }
+    }
+
+    private func synGlobalGuideTimelineRow124(_ row: SYNGlobalFavorite123, start: Date) -> some View {
+        let programmes = synGlobalGuideEntries124[row.id] ?? []
+        return ZStack(alignment: .topLeading) {
+            if programmes.isEmpty {
+                let message = synGlobalGuideFailures124.contains(row.id) ? "No se pudo cargar la programación" :
+                    (row.source == nil ? (synGlobalLoading123 ? "Consultando perfil…" : "Canal no disponible") :
+                    (synGlobalGuideEntries124[row.id] != nil ? "Sin programación disponible" :
+                    (synGlobalGuideLoading124 || synGlobalLoading123 ? "Cargando programación…" : "Sin programación disponible")))
+                // Repeat nothing offscreen: place the status around the current-hour region.
+                Text(message).font(.system(size: 11)).foregroundStyle(colors.muted)
+                    .padding(10).offset(x: 2400)
+            }
+            ForEach(Array(programmes.enumerated()), id: \.offset) { index, program in
+                synGlobalGuideCard124(program, index: index, row: row, start: start)
+            }
+        }
+        .frame(width: 14550, height: SYNResponsiveSplit7106.rowHeight, alignment: .topLeading)
+        .background(colors.surface.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private var synGlobalGuide124: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Guía de favoritos").font(.system(size: 14, weight: .bold))
+                    Text("\(synGlobalKeys123.count) canales")
+                        .font(.system(size: 10)).foregroundStyle(colors.muted)
+                }
+                Spacer()
+                if synGlobalGuideLoading124 || synGlobalLoading123 { ProgressView().controlSize(.small) }
+                Button { synGlobalGuideShift124 -= 60; synGlobalGuideFocus124 += 1 } label: { Image(systemName: "chevron.left") }
+                    .help("Una hora antes")
+                Button("Ahora") { synGlobalGuideShift124 = 0; synGlobalGuideFocus124 += 1 }
+                Button {
+                    withAnimation(.easeInOut(duration: 0.22)) { synGuideExpanded7103.toggle() }
+                } label: {
+                    Label(synGuideExpanded7103 ? "Más vídeo" : "Más EPG",
+                        systemImage: synGuideExpanded7103 ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                }
+                Button { synGlobalGuideShift124 += 60; synGlobalGuideFocus124 += 1 } label: { Image(systemName: "chevron.right") }
+                    .help("Una hora después")
+                Button { synGlobalGuideRefresh124 += 1 } label: { Image(systemName: "arrow.clockwise") }
+                    .help("Actualizar programación de todos los perfiles")
+            }
+            .buttonStyle(.bordered).controlSize(.small)
+            .frame(height: SYNResponsiveSplit7106.headerHeight)
+            if synGlobalKeys123.isEmpty {
+                ContentUnavailableView("Sin favoritos", systemImage: "heart", description: Text("Añade canales para ver su programación aquí."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                TimelineView(.periodic(from: .now, by: 30)) { timeline in
+                    let start = synGuideStart
+                    let rows = synGlobalGuideRows124
+                    ScrollView(.vertical) {
+                        HStack(alignment: .top, spacing: 0) {
+                            LazyVStack(alignment: .leading, spacing: 2) {
+                                Text("CANAL").font(.system(size: 9, weight: .semibold)).foregroundStyle(colors.muted)
+                                    .frame(height: 28)
+                                ForEach(rows) { row in synGlobalGuideLabel124(row) }
+                            }.frame(width: 208)
+                            ScrollView(.horizontal) {
+                                LazyVStack(alignment: .leading, spacing: 2) {
+                                    ZStack(alignment: .topLeading) {
+                                        ForEach(0..<97, id: \.self) { tick in
+                                            Text(start.addingTimeInterval(Double(tick) * 1800), format: .dateTime.hour().minute())
+                                                .font(.system(size: 10, weight: .medium)).foregroundStyle(colors.muted)
+                                                .position(x: CGFloat(tick * 150) + 23, y: 14)
+                                        }
+                                    }.frame(width: 14550, height: 28)
+                                    ForEach(rows) { row in synGlobalGuideTimelineRow124(row, start: start) }
+                                }
+                                .background(SYNMouseDragScrollBridge(
+                                    focusX: CGFloat(timeline.date.addingTimeInterval(Double(synGlobalGuideShift124) * 60).timeIntervalSince(start) / 60 * 5),
+                                    revision: synGlobalGuideFocus124))
+                                .overlay(alignment: .topLeading) {
+                                    let x = CGFloat(timeline.date.timeIntervalSince(start) / 60 * 5)
+                                    if x >= 0 && x <= 14550 {
+                                        VStack(spacing: 0) {
+                                            Text(timeline.date, format: .dateTime.hour().minute())
+                                                .font(.system(size: 10, weight: .bold, design: .rounded)).foregroundStyle(.white)
+                                                .padding(.horizontal, 7).padding(.vertical, 4)
+                                                .background(colors.accent, in: Capsule()).fixedSize()
+                                            Rectangle().fill(colors.accent).frame(width: 3).frame(maxHeight: .infinity)
+                                        }.frame(maxHeight: .infinity, alignment: .top).offset(x: max(0, x - 20))
+                                            .allowsHitTesting(false)
+                                    }
+                                }
+                            }.scrollIndicators(.automatic)
+                            .onAppear { synGlobalGuideFocus124 += 1 }
+                        }.padding(2)
+                    }
+                    .background(colors.surface.opacity(0.20), in: RoundedRectangle(cornerRadius: 9))
+                }.frame(minHeight: 160, maxHeight: .infinity)
+            }
+            HStack(spacing: 6) {
+                Image(systemName: "heart.fill")
+                Text("Mismo orden que Favoritos · pulsa un canal para sintonizar").lineLimit(1)
+            }.font(.system(size: 10)).foregroundStyle(colors.muted)
+                .frame(height: SYNResponsiveSplit7106.footerHeight)
+        }
+        .task(id: synGlobalGuideTask124) { await synLoadGlobalGuide124() }
     }
 
     private var channelColumn: some View {
@@ -1935,10 +2557,13 @@ struct ContentView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(state.section == .epg ? Color.white : Color.primary)
             .padding(7)
             .frame(width: max(28, w - 3), height: SYNResponsiveSplit7106.rowHeight - 2, alignment: .leading)
-            .modifier(SYNEPGGradient7104(tint: synGuideColor(index), enabled: synEPGGlass78))
+            .modifier(SYNEPGEmbeddedStyle126(tint: synGuideColor(index), enabled: synEPGGlass78,
+                pastel: state.section != .epg, index: index,
+                current: (synEPGDate(item.start, timestamp: item.startTimestamp) ?? .distantFuture) <= Date() &&
+                    Date() < (synEPGDate(item.end, timestamp: item.stopTimestamp) ?? .distantPast)))
             .contextMenu {
                 Button("Programar grabación…") {
                     guard let begin = synEPGDate(item.start, timestamp: item.startTimestamp),
@@ -2181,6 +2806,13 @@ struct ContentView: View {
 
     // SYN_FS_GTK_59: navegar entre canales visibles manteniendo la reproducción.
     private func synFullscreenZap59(_ delta: Int) {
+        if state.section == .favorites {
+            let rows = synGlobalFiltered123.filter { $0.source != nil }
+            guard !rows.isEmpty else { return }
+            let current = rows.firstIndex { $0.id == synGlobalSelected123 } ?? (delta > 0 ? -1 : 0)
+            synTuneGlobal123(rows[(current + delta + rows.count) % rows.count])
+            return
+        }
         if let playlist = synM3UProfile79 {
             let channels = synM3UStore79.filtered(profileID: playlist.id)
             guard !channels.isEmpty else { return }
@@ -2541,7 +3173,15 @@ struct ContentView: View {
                         }
                     }.frame(maxHeight: 195)
                 }.padding(.horizontal, 19).padding(.top, 15)
-             } else if state.section == .tv || state.section == .favorites {
+             } else if state.section == .favorites {
+                synGlobalGuide124
+                    .frame(height: synSplit7106.guideHeight - 24, alignment: .top)
+                    .padding(8)
+                    .background(colors.surface.opacity(0.30), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(colors.accent.opacity(0.30), lineWidth: 1))
+                    .padding(.horizontal, 10)
+                    .padding(.top, 8)
+            } else if state.section == .tv {
                 if let playlist = synM3UProfile79 {
                     SYNM3UGuide79(store: synM3UStore79, profile: playlist, onTune: synM3UTune79,
                                   compactRows7106: synSplit7106.rows, onScheduleEPG90: synAskM3UEPG90)
@@ -3238,7 +3878,7 @@ struct ContentView: View {
 
 // SYN_NATIVE_EPG_INTERACTIVA_37 — Arrastre horizontal del EPG sin alterar el vídeo.
 // SYN_EPG_FIX_40: gesto instalado desde dentro del documento desplazable.
-private struct SYNMouseDragScrollBridge: NSViewRepresentable {
+struct SYNMouseDragScrollBridge: NSViewRepresentable {
     let focusX: CGFloat
     let revision: Int
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -3306,6 +3946,22 @@ private struct SYNMouseDragScrollBridge: NSViewRepresentable {
 // SYN_EPG_NEON_7107 — pigmentos fluorescentes con letra BLANCA en toda la EPG.
 // El color base se oscurece solo lo necesario para un contraste minimo 5.3:1
 // sobre blanco; la linea de luz superior mantiene la sensacion neón.
+// Compact guides match the editorial Home; full EPG retains its existing appearance setting.
+private struct SYNEPGEmbeddedStyle126: ViewModifier {
+    let tint: Color
+    let enabled: Bool
+    let pastel: Bool
+    let index: Int
+    let current: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if pastel {
+            content.background(SYNEPGPastel126.fill(index, current: current), in: RoundedRectangle(cornerRadius: 4))
+        } else {
+            content.modifier(SYNEPGGradient7104(tint: tint, enabled: enabled))
+        }
+    }
+}
+
 private struct SYNEPGGradient7104: ViewModifier {
     let tint: Color
     let enabled: Bool

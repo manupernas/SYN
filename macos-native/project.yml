@@ -20,11 +20,6 @@ targets:
         CFBundleShortVersionString: '7.10.8'
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-    dependencies:
-      - framework: .syn-vlc-local/VLCKit.xcframework
-        link: true
-        embed: true
-        codeSign: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mrseivane.SYNNativeAlpha
@@ -39,7 +34,6 @@ targets:
         INFOPLIST_FILE: SYNNative/Resources/Info.plist
         LD_RUNPATH_SEARCH_PATHS: '$(inherited) @executable_path/../Frameworks'
 
-        FRAMEWORK_SEARCH_PATHS: '$(inherited) $(PROJECT_DIR)/.syn-vlc-local/VLCKit.xcframework/macos-arm64_x86_64'
         OTHER_LDFLAGS: '$(inherited) -ObjC -framework VLCKit'
   SYNDVRMenu:
     type: application

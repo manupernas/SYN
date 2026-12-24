@@ -415,66 +415,95 @@ private struct SYNHomeChannelTile119: View {
     }
 }
 
+// SYN_HOME_GUIDE_125 — same six channels, fixed labels, one shared horizontal timeline.
+enum SYNEPGPastel126 {
+    static var tones: [Color] { [.blue, .purple, .teal, .orange, .pink, .indigo, .green, .cyan, .mint, .yellow] }
+    static func fill(_ index: Int, current: Bool) -> Color {
+        let palette = tones
+        return palette[index % palette.count].opacity(current ? 0.40 : 0.23)
+    }
+}
+
 private struct SYNHomeGuide119: View {
     let channels: [SYNHomeChannel119]
     let guide: [String: [SYNHomeProgram119]]
     let loading: Bool
     let onPlay: (String) -> Void
     let onGuide: () -> Void
-    private let span: TimeInterval = 7200
+    let onSchedule: (String, SYNHomeProgram119) -> Void
+    private let span: TimeInterval = 26 * 3600
     private let labelWidth: CGFloat = 210
     private let rowHeight: CGFloat = 44
-    private let tones: [Color] = [.blue, .purple, .teal, .orange, .pink, .indigo, .green]
+    private let slotWidth: CGFloat = 140
+    private var timelineWidth: CGFloat { slotWidth * 52 }
+    @State private var anchor = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / 1800) * 1800 - 7200)
+    @State private var shift = 0
+    @State private var focusRevision = 0
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 10) {
                 Text("Ahora en televisión").font(.system(size: 24, weight: .bold))
                 Spacer()
                 if loading { ProgressView().controlSize(.small) }
+                if !channels.isEmpty {
+                    Button { shift -= 60; focusRevision += 1 } label: { Image(systemName: "chevron.left") }
+                        .help("Una hora antes")
+                    Button("Ahora") {
+                        anchor = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 / 1800) * 1800 - 7200)
+                        shift = 0; focusRevision += 1
+                    }.help("Centrar la hora actual")
+                    Button { shift += 60; focusRevision += 1 } label: { Image(systemName: "chevron.right") }
+                        .help("Una hora después")
+                }
                 Button(action: onGuide) { Label("Guía completa", systemImage: "arrow.up.right").font(.system(size: 13, weight: .medium)) }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
-            }
+            }.controlSize(.small)
             if channels.isEmpty {
                 VStack(spacing: 5) {
                     Image(systemName: "calendar").font(.title2)
-                    Text(loading ? "Cargando canales…" : "Tus últimos seis canales aparecerán aquí")
-                        .font(.caption)
-                }
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 90, alignment: .center)
+                    Text(loading ? "Cargando canales…" : "Tus últimos seis canales aparecerán aquí").font(.caption)
+                }.foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 90, alignment: .center)
             } else {
                 TimelineView(.periodic(from: .now, by: 60)) { context in
-                    let start = Date(timeIntervalSince1970: floor(context.date.timeIntervalSince1970 / 1800) * 1800)
-                    VStack(spacing: 4) {
-                        HStack(spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 4) {
                             Text("CANAL").font(.system(size: 11, weight: .semibold))
-                                .frame(width: labelWidth, alignment: .leading)
-                            HStack(spacing: 0) {
-                                ForEach(0..<4) { slot in
-                                    Text(start.addingTimeInterval(Double(slot) * 1800), format: .dateTime.hour().minute())
-                                        .font(.system(size: 12, weight: .medium))
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                        }.foregroundStyle(.secondary)
-                        ForEach(channels) { channel in
-                            HStack(spacing: 8) {
+                                .foregroundStyle(.secondary).frame(height: 22, alignment: .leading)
+                            ForEach(channels) { channel in
                                 Button { onPlay(channel.id) } label: {
                                     HStack(spacing: 8) {
-                                        SYNChannelArtworkPill(name: channel.name, source: channel.logo,
-                                            fallbackSource: channel.fallback)
+                                        SYNChannelArtworkPill(name: channel.name, source: channel.logo, fallbackSource: channel.fallback)
                                             .frame(width: 106, height: 43)
-                                        Text(channel.name).font(.system(size: 12, weight: .semibold))
-                                            .lineLimit(2)
+                                        Text(channel.name).font(.system(size: 12, weight: .semibold)).lineLimit(2)
                                         Spacer(minLength: 0)
-                                    }.frame(width: labelWidth, alignment: .leading)
+                                    }.frame(width: labelWidth, height: rowHeight, alignment: .leading)
                                 }.buttonStyle(.plain).help("Reproducir " + channel.name)
-                                timeline(channel: channel, start: start, now: context.date)
-                                    .frame(height: rowHeight)
                             }
-                        }
+                        }.frame(width: labelWidth, alignment: .leading)
+                        ScrollView(.horizontal) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 0) {
+                                    ForEach(0..<52) { slot in
+                                        Text(anchor.addingTimeInterval(Double(slot) * 1800), format: .dateTime.hour().minute())
+                                            .font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                                            .frame(width: slotWidth, height: 22, alignment: .leading)
+                                    }
+                                }
+                                ForEach(channels) { channel in
+                                    timeline(channel: channel, start: anchor, now: context.date)
+                                        .frame(width: timelineWidth, height: rowHeight)
+                                }
+                            }.frame(width: timelineWidth, alignment: .leading)
+                            .background(SYNMouseDragScrollBridge(
+                                focusX: CGFloat(context.date.addingTimeInterval(Double(shift) * 60).timeIntervalSince(anchor) / span) * timelineWidth,
+                                revision: focusRevision))
+                        }.scrollIndicators(.visible)
+                            .onAppear { focusRevision += 1 }
                     }
                 }
+                Text("Desplaza la programación · clic derecho sobre un programa para grabarlo")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
             }
         }
         .padding(.horizontal, 22)
@@ -482,35 +511,38 @@ private struct SYNHomeGuide119: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
     private func timeline(channel: SYNHomeChannel119, start: Date, now: Date) -> some View {
-        GeometryReader { geo in
-            let end = start.addingTimeInterval(span)
-            let entries = (guide[channel.id] ?? []).filter { $0.end > start && $0.start < end }
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.045))
-                if entries.isEmpty {
-                    Text(loading ? "Consultando EPG…" : "Sin programación disponible")
-                        .font(.system(size: 12)).foregroundStyle(.secondary).padding(.leading, 9)
-                }
-                ForEach(Array(entries.enumerated()), id: \.offset) { index, item in
-                    let x = CGFloat(max(0, item.start.timeIntervalSince(start)) / span) * geo.size.width
-                    let w = CGFloat(min(span, item.end.timeIntervalSince(start)) / span) * geo.size.width - x
-                    if w > 2 {
-                        Text(item.title.isEmpty ? "Sin título" : item.title)
-                            .font(.system(size: 12, weight: .semibold)).lineLimit(2)
-                            .padding(.horizontal, 7)
-                            .frame(width: max(1, w - 2), height: rowHeight, alignment: .leading)
-                            .background(tones[index % tones.count].opacity(item.start <= now && now < item.end ? 0.40 : 0.23), in: RoundedRectangle(cornerRadius: 4))
-                            .clipped()
-                            .offset(x: x)
-                            .help(item.title + " · " + item.start.formatted(date: .omitted, time: .shortened) + "–" + item.end.formatted(date: .omitted, time: .shortened))
-                    }
-                }
-                Rectangle().fill(Color.red).frame(width: 1.5)
-                    .offset(x: max(0, min(geo.size.width - 1, CGFloat(now.timeIntervalSince(start) / span) * geo.size.width)))
-                    .allowsHitTesting(false)
+        let end = start.addingTimeInterval(span)
+        let entries = (guide[channel.id] ?? []).filter { $0.end > start && $0.start < end }
+        return ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.045))
+            if entries.isEmpty {
+                Text(loading ? "Consultando EPG…" : "Sin programación disponible")
+                    .font(.system(size: 12)).foregroundStyle(.secondary).padding(.leading, 9)
             }
-            .clipped()
-        }
+            ForEach(Array(entries.enumerated()), id: \.offset) { index, item in
+                let x = CGFloat(max(0, item.start.timeIntervalSince(start)) / span) * timelineWidth
+                let w = CGFloat(min(span, item.end.timeIntervalSince(start)) / span) * timelineWidth - x
+                if w > 2 {
+                    Text(item.title.isEmpty ? "Sin título" : item.title)
+                        .font(.system(size: 12, weight: .semibold)).lineLimit(2)
+                        .padding(.horizontal, 7)
+                        .frame(width: max(1, w - 2), height: rowHeight, alignment: .leading)
+                        .background(SYNEPGPastel126.fill(index, current: item.start <= now && now < item.end), in: RoundedRectangle(cornerRadius: 4))
+                        .clipped()
+                        .contentShape(Rectangle())
+                        .contextMenu {
+                            Button { onSchedule(channel.id, item) } label: { Label("Programar grabación…", systemImage: "record.circle") }
+                                .disabled(item.end <= Date() || item.end <= item.start)
+                        }
+                        .offset(x: x)
+                        .help(item.title + " · " + item.start.formatted(date: .omitted, time: .shortened) + "–" + item.end.formatted(date: .omitted, time: .shortened))
+                }
+            }
+            let nowX = CGFloat(now.timeIntervalSince(start) / span) * timelineWidth
+            if nowX >= 0 && nowX <= timelineWidth {
+                Rectangle().fill(Color.red).frame(width: 1.5).offset(x: nowX).allowsHitTesting(false)
+            }
+        }.clipped()
     }
 }
 
@@ -919,6 +951,7 @@ struct SYNHome119: View {
     let onPlay: (String) -> Void
     let onTV: () -> Void
     let onGuide: () -> Void
+    let onSchedule: (String, SYNHomeProgram119) -> Void
     let onMovie: (MovieStream) -> Void
     let onSeries: (SeriesStream) -> Void
     @State private var remoteGuide: [String: [SYNHomeProgram119]] = [:]
@@ -945,7 +978,8 @@ struct SYNHome119: View {
                         }
                     }.frame(width: geo.size.width, height: heroHeight)
                     SYNHomeGuide119(channels: channels, guide: currentGuide,
-                        loading: loadingChannels || guideLoading, onPlay: onPlay, onGuide: onGuide)
+                        loading: loadingChannels || guideLoading, onPlay: onPlay, onGuide: onGuide, onSchedule: onSchedule)
+                        .id(scope)
                     Divider().opacity(0.45)
                     SYNHomeRanking119(trends: trends, posterWidth: posterWidth, scope: scope,
                         client: client, onMovie: onMovie, onSeries: onSeries)

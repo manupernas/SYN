@@ -65,11 +65,22 @@ import Combine
         guard let selectedProfile, let password = CredentialVault.password(id: selectedProfile.id) else { return nil }
         return XtreamClient(profile: selectedProfile, password: password)
     }
-    func select(_ profile: XtreamProfile) {
+    func select(_ profile: XtreamProfile, destination: Section = .home) {
         selectedProfile = profile
         playingURL = nil
         playingLiveID1142 = nil
         categories = []; channels = []; movies = []; shows = []; episodes = []; epg = []
+        section = destination
+    }
+    func clearProfile125() {
+        generation += 1
+        selectedProfile = nil
+        playingURL = nil
+        playingLiveID1142 = nil
+        playingTitle = "Selecciona un canal"
+        categories = []; channels = []; movies = []; shows = []; episodes = []; epg = []
+        chosenShow = nil; chosenCategory = ""; query = ""; error = nil; busy = false
+        status = "Añade una fuente para comenzar"
         section = .home
     }
     func loadCurrentSection() {
@@ -137,8 +148,9 @@ import Combine
             playingTitle = ch.name
             epg = []
             status = "Reproduciendo · VLC · \(ch.name)"
+            let expectedURL123 = playingURL
             Task {
-                if let entries = try? await client.epg(streamID: ch.id), playingTitle == ch.name { epg = entries }
+                if let entries = try? await client.epg(streamID: ch.id), !Task.isCancelled, playingURL == expectedURL123, playingTitle == ch.name { epg = entries }
             }
         } catch { self.error = error.localizedDescription }
     }
@@ -201,6 +213,12 @@ import Combine
         UserDefaults.standard.set(favoriteOrder114, forKey: "syn.native.favorites.order.v114")
     }
 
+    func removeFavorite123(_ key: String) {
+        favorites.remove(key)
+        favoriteOrder114.removeAll { $0 == key }
+        UserDefaults.standard.set(Array(favorites), forKey: "syn.native.favorites.v1")
+        UserDefaults.standard.set(favoriteOrder114, forKey: "syn.native.favorites.order.v114")
+    }
     func toggleFavorite(_ ch: LiveStream) {
         let key = favoriteKey(ch.id)
         if favorites.contains(key) {
